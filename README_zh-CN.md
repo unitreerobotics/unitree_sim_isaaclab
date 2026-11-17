@@ -242,6 +242,14 @@ bash fetch_assets.sh robots/g1-29dof-dex1-base-fix-usd urdf   # 只下载指定�
 机器人既可以用 USD 也可以用 URDF 描述（`robots/robot_assets.py`）：URDF 会在第一次使用时转换为 USD 并缓存在 `assets/robots/.urdf_cache/`。G1-D 和 R1-A7-D 分别从
 `assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf`（G1-D Dex3 使用同目录下的 `g1_d_dex3_1.urdf`）、`assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf`（R1-A7-D Dex2-5 使用同目录下的 `r1_d_with_dex2_5.urdf`）加载。R1-7A 机械臂由 `assets/urdf/r1_7a_description` 中的单臂 URDF 组合而成（`robots/r17a_urdf.py`）。
 
+### 仿真启动器（网页界面，推荐）
+
+```bash
+python launcher.py        # 自动打开 http://127.0.0.1:8090
+```
+
+一个页面完成全部流程（说明见 <a href="launcher/README.md">launcher/README.md</a>）：按机器人 / 末端执行器 / 场景筛选任务并启动（`--robot_type` 和手部 DDS 开关由任务自动推导；实时日志、启动进度、相机画面）；用场景 USD + 机器人 / 末端执行器创建任务（`tools/create_usd_task.py` 的图形界面）；在仿真（DDS 域 1）旁连接真机（DDS 域 0，选择网卡），同时监控两边、录制、把真机命令镜像到仿真、把录制回放到仿真、执行底盘激励序列，并把底盘 / 升降响应拟合写入 `robots/sysid/<robot>.py`；通过 MCP（`launcher/mcp_server.py`）或 HTTP API 连接 Agent。本工具从不向真机发送关节命令。
+
 ### 2.5 遥操作
 
 ```bash
@@ -281,6 +289,7 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 - `--render_sync`：每次渲染都等待 GPU 完成（图像严格同步，但更慢）。默认不等待，图像最多晚一帧。
 - `--image_server_in_process`：图像服务和仿真跑在同一进程（旧行为；默认在独立进程中运行）。
 - `--view_camera`（`auto` | `world` | `follow` | `none`）：启动时视窗使用的相机。`world` 为固定的整体视角 `/World/PerspectiveCamera`；`follow` 为机器人后上方的跟随相机 `/World/FollowCamera`（跟随位置和朝向）；`auto` 时可移动机器人（G1-D、R1-A7-D、`Wholebody` 任务）用 `follow`，其余用 `world`。两个视角都可以随时在视窗的相机菜单里切换；它们是普通 USD 相机，不被查看时不产生渲染开销。
+- `--sim_api`（默认关闭）：在 `127.0.0.1:--sim_api_port`（默认 55570）开启仿真控制接口（`sim_api/server.py`），供 Agent、脚本和 RSI 实验使用：暂停 / 继续、`--sim_api_mode stepped`（仿真只在请求时前进，可附带关节目标）、带种子复位、同步读取机器人 / 物体 / 奖励 / 终止状态、episode 信息，以及由运行配置生成的能力清单。通过仿真启动器使用（MCP、HTTP、Python SDK `launcher/client.py`）。不加该参数时行为完全不变。
 
 各机器人使用的 DDS 话题（domain 1）：
 
@@ -290,15 +299,15 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 | G1-D | `rt/lowcmd`、`rt/lowstate`（腰 yaw 12，手臂 15–28；腰 pitch：`rt/waistpitchcmd` → `rt/waistpitchstate`，lowstate 13/14 同时上报，lowcmd 13 启用时也生效） | Dex1：lowcmd/lowstate 31（左）/ 33（右），或 `rt/dex1/{left,right}/*`；Dex3：`rt/dex3/{left,right}/*` | `rt/cmd_vel_no_limit`、`rt/cmd_hispeed` → `rt/hispeed_state`、`rt/slamware_ros_sdk_server_node/odom` |
 | R1-A7-D | `rt/lowcmd`、`rt/lowstate`（升降柱 12，腰 13，手臂 15–28，头 29/30） | Dex1：lowcmd/lowstate 31（左）/ 33（右），或 `rt/dex1/{left,right}/*`；Dex2-5：lowcmd/lowstate 31 / 32（左手四指、拇指）、33 / 34（右手四指、拇指），纯力矩 | `rt/cmd_vel`（归一化）→ `rt/state_vel`、`rt/height_state`、`rt/height_alarm` |
 
-G1-D / R1-A7-D 与真机（unirobot）布局一致：Dex1 夹爪是 lowcmd 的 31 / 33 号电机（internal 接线，电机 q 0 闭合 … 5.4 张开；该槽位 mode 为 1 且 kp > 0 时生效，此时优先于 `rt/dex1/*`）；G1-D 腰 pitch 通过 `rt/waistpitchcmd`（unitree_hg `MotorCmd_`）控制。收到 `rt/waistpitchcmd` 之前，lowcmd 13 号只有在 mode 为 1 时才驱动腰 pitch。lowstate 中同时上报两个夹爪电机，以及 13、14 号上的腰 pitch。
+G1-D / R1-A7-D 的 DDS 布局与真机一致：Dex1 夹爪为 lowcmd 31 / 33 号电机（也可用 `rt/dex1/*`）；G1-D 腰 pitch 用 `rt/waistpitchcmd` 控制。
 
-Dex2-5 腱绳手（R1-A7-D）的控制方式与真机一致（unirobot `r1_a7_d/dex2_5`，internal 接线）：每只手两个纯力矩电机（四指、拇指），占用 lowcmd 的 31 / 32（左）和 33 / 34（右）号电机。槽位 mode 为 1 时生效，只读取 `tau`（限幅 ±0.3 Nm，正值闭合、负值张开；`q`、`kp`、`kd` 被忽略）。零力矩时手不会张开：已经被物体挡住的手指继续压住物体（仿真中把传动当作不可反驱，见 `robots/dex2_5_hand.py` 的 `DEX2_5_HOLD_GRIP`），抓住的物体会一直留在手里，直到发送张开力矩；还在运动的手指则停在当前位置。lowstate 在相同槽位上报这四个电机；与真机一样，`q` / `dq` 不是手指角度（仿真中定义为该电机所驱动关节的平均弯曲角，单位 rad，0 为张开）。真机的腱绳传动关系没有公开，仿真里电机到关节的力矩比例和关节阻尼是假设值（`robots/dex2_5_hand.py`）。除非标定文件里有 `r1_d_with_dex2_5` 的手眼结果，否则这只手不创建腕部相机。
+Dex2-5 腱绳手（R1-A7-D）：每只手两个纯力矩电机，lowcmd 31 / 32（左）、33 / 34（右），只读取 `tau`（±0.3 Nm，正值闭合）。抓住的物体在零力矩时保持握持，发张开力矩才会松开。细节见 `robots/dex2_5_hand.py`。
 
-R1-7A（固定底座的 7 轴机械臂；真机还没有 DDS 接口，仿真接口沿用上面几款机器人的做法）：每个机器人都是一条左臂，关节 J1–J7 对应 lowcmd/lowstate 的 0–6 号电机。Dex1 夹爪为 lowcmd/lowstate 31 号电机或 `rt/dex1/left/*`（与 R1-A7-D 左夹爪相同），Dex2-5 为 31 / 32 号纯力矩电机（与 R1-A7-D 左手相同）。灵心 O6 使用 `rt/linkerhand/{left,right}/cmd` / `state` 话题（unitree_go `MotorCmds_` / `MotorStates_`，6 个电机，顺序与灵心 SDK 一致：拇指弯曲、拇指侧摆、食指、中指、无名指、小指；`q` 为原始角度 0–255，255 为张开；各指远端关节按 URDF 的耦合关系跟随）。各手的关节驱动参数是假设值（`robots/linkerhand_o6.py`）；O6 手来自 `R1_7a_linkerhandO6_left.urdf`。安装方式：臂座可以贴合放在桌面上、紧靠机器人一侧的桌边（"table"），也可以装在紧贴桌边、立在地面上的立柱上，臂座比桌面高 0.15 m（"column"）。每个 R1-7A 任务都支持两种方式：在 `-Joint` 前加 `-Table-` 或 `-Column-`（例如 `Isaac-PickPlace-Cylinder-R17A-Dex1-Column-Joint`）；不带后缀的任务名保持默认方式（圆柱 / 红色方块：桌面，堆叠：立柱）。见 `tasks/r17a_tasks/r17a_env_cfg.py` 与 `tasks/common_config/r17a_robot_configs.py`。
+R1-7A（单条左臂）：关节 J1–J7 对应 lowcmd / lowstate 0–6 号；Dex1、Dex2-5 与 R1-A7-D 左手相同；灵心 O6 使用 `rt/linkerhand/left/cmd` / `state`。在任务名的 `-Joint` 前加 `-Table-` 或 `-Column-` 可选择安装方式。
 
-R1-A7-D 的速度档位可通过环境变量 `UNITREE_R1A7D_GEAR=low|mid|high` 设置（默认 `low`）。
+R1-A7-D 速度档：`UNITREE_R1A7D_GEAR=low|mid|high`（默认 `low`）。
 
-底盘 / 升降响应：底盘速度指令按真机的方式作用到仿真底盘上——先有一段纯延迟，再经过加 / 减速限幅和一个很短的一阶滞后；发布的底盘状态（里程计、升降）也和真机一样滞后于实际运动。参数按机器人分别放在 `robots/sysid/`（`g1d.py`、`r1a7d.py`；模型实现在 `action_provider/base_response.py`）。G1-D 的参数来自真机辨识（前进：延迟 0.14 s、加速 0.35 m/s²、减速 1.2 m/s²；转向：0.10 s、1.8 / 4.0 rad/s²；里程计滞后 0.105 s、20 Hz；升降 0.077 m/s，`rt/hispeed_state.z` 与真机一样归一化到 [-1, 1]）。R1-A7-D 目前仍使用其底盘模块的标称值（`identified=False`）。新增机器人时，写一个 `robots/sysid/<robot>.py`，并在该机器人的动作提供器里设置 `SYSID`。
+底盘和升降按真机辨识出的响应仿真（延迟、加减速限幅、滞后），参数见 `robots/sysid/`。
 
 ### 2.6 相机与图像服务
 
@@ -414,6 +423,8 @@ unitree_sim_isaaclab/
 │   └── utils
 ├── teleimager               [图像服务（ZMQ + WebRTC），git 子模块，sim 分支]
 ├── tools                    [键盘测试脚本、手臂逆解、数据转换、USD 工具]
+├── launcher                 [仿真启动器：网页界面、DDS 进程（仿真域 1 / 真机域 0）、校准、MCP 服务]
+├── launcher.py              [仿真启动器入口]
 ├── auto_setup_env.sh        [环境安装脚本]
 ├── fetch_assets.sh          [资源下载脚本]
 └── sim_main.py              [主程序]

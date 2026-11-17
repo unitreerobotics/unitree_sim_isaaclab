@@ -8,9 +8,9 @@ drives the simulated robot unchanged:
 * rt/lowcmd (``g129`` DDS object): motors 15..28 -> arm joints, motor 12 -> waist yaw (torso_Joint).
   Waist commands are only applied once a lowcmd was received.
 * Waist pitch (Yaw_Joint): rt/waistpitchcmd (``g1d_waist_pitch``, unitree_hg MotorCmd_.q) like the real G1-D
-  flagship (unirobot ``motor_topics``). Until that topic is received, lowcmd motor 13 (xr_teleoperate layout) is
-  used when it is enabled (mode 1), so a lowcmd that leaves it unused (unirobot) does not move the waist.
-* Dex1 grippers, real "internal" wiring (unirobot G1-D / R1-A7-D): lowcmd motors 31 (left) / 33 (right), motor q in
+  flagship. Until that topic is received, lowcmd motor 13 (xr_teleoperate layout) is used when it is enabled
+  (mode 1), so a lowcmd that leaves it unused does not move the waist.
+* Dex1 grippers, wired to the body like on the real G1-D / R1-A7-D: lowcmd motors 31 (left) / 33 (right), motor q in
   [0 closed, 5.4 open], used when the slot is enabled (mode 1 and kp > 0); they take precedence over
 * rt/dex1/*/cmd (``dex1``, "external" wiring): the DDS object delivers the G1 Dex1 joint range [-0.02 open,
   0.024 closed]; it is mapped to the G1-D finger travel [0.041 open, 0 closed] and applied to both fingers.

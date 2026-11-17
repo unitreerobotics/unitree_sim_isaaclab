@@ -18,7 +18,7 @@ What it does:
   3. robot standing pose: --robot-pose, else a prim named ``RobotBase`` in the USD (position + heading), else a free
      spot on the floor near the middle of the scene (no collider within the robot's footprint);
   4. writes tasks/common_scene/usd_scene_<name>.py (scene spec; the robot pose is edited THERE) and, per robot, a
-     task package in the current layout (tasks/<robot>_tasks/<name>_<robot>/) derived from the robot's reference
+     task package tasks/usd_tasks/<name>_<robot>/ derived from the robot's reference
      task (robot, cameras, observations, actions and DDS unchanged);
   5. --check: runs every task headless (robot stable, no NaN, scene doors / drawers untouched by the robot) and
      renders a preview to img/tasks/<task>.jpg.
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 import os
 import re
@@ -44,16 +45,21 @@ sys.path.insert(0, REPO)
 from tools.usd_task.analyze import Box, analyze, report  # noqa: E402
 
 PROFILES = {
-    "g129-dex1": dict(pkg="g1_tasks", suffix="G129-Dex1", robot_type="g129", hand="--enable_dex1_dds", kind="g1",
+    "g129-dex1": dict(suffix="G129-Dex1", robot_type="g129", hand="--enable_dex1_dds", kind="g1",
                       ref="tasks.g1_tasks.pick_place_cylinder_g1_29dof_dex1.pickplace_cylinder_g1_29dof_dex1_joint_env_cfg:PickPlaceG129DEX1BaseFixEnvCfg"),
-    "g129-dex3": dict(pkg="g1_tasks", suffix="G129-Dex3", robot_type="g129", hand="--enable_dex3_dds", kind="g1",
+    "g129-dex3": dict(suffix="G129-Dex3", robot_type="g129", hand="--enable_dex3_dds", kind="g1",
                       ref="tasks.g1_tasks.pick_place_cylinder_g1_29dof_dex3.pickplace_cylinder_g1_29dof_dex3_joint_env_cfg:PickPlaceG129DEX3JointEnvCfg"),
-    "g129-inspire": dict(pkg="g1_tasks", suffix="G129-Inspire", robot_type="g129", hand="--enable_inspire_dds", kind="g1",
+    "g129-inspire": dict(suffix="G129-Inspire", robot_type="g129", hand="--enable_inspire_dds", kind="g1",
                          ref="tasks.g1_tasks.pick_place_cylinder_g1_29dof_inspire.pickplace_cylinder_g1_29dof_inspire_env_cfg:PickPlaceG129InspireBaseFixEnvCfg"),
-    "g1d-dex1": dict(pkg="g1d_tasks", suffix="G1D-Dex1", robot_type="g1d", hand="--enable_dex1_dds", kind="g1d",
+    "g1d-dex1": dict(suffix="G1D-Dex1", robot_type="g1d", hand="--enable_dex1_dds", kind="g1d",
                      ref="tasks.g1d_tasks.pick_place_cylinder_g1d_dex1.pickplace_cylinder_g1d_dex1_joint_env_cfg:PickPlaceG1DDEX1JointEnvCfg"),
-    "r1a7d-dex1": dict(pkg="r1a7d_tasks", suffix="R1A7D-Dex1", robot_type="r1a7d", hand="--enable_dex1_dds", kind="r1a7d",
+    "g1d-dex3": dict(suffix="G1D-Dex3", robot_type="g1d", hand="--enable_dex3_dds", kind="g1d",
+                     ref="tasks.g1d_tasks.pick_place_cylinder_g1d_dex3.pickplace_cylinder_g1d_dex3_joint_env_cfg:PickPlaceG1DDEX3JointEnvCfg"),
+    "r1a7d-dex1": dict(suffix="R1A7D-Dex1", robot_type="r1a7d", hand="--enable_dex1_dds", kind="r1a7d",
                      ref="tasks.r1a7d_tasks.pick_place_cylinder_r1a7d_dex1.pickplace_cylinder_r1a7d_dex1_joint_env_cfg:PickPlaceR1A7DDEX1JointEnvCfg"),
+    # Dex2-5: the hands are torque motors 31..34 of rt/lowcmd, no hand DDS flag
+    "r1a7d-dex2_5": dict(suffix="R1A7D-Dex2_5", robot_type="r1a7d", hand="", kind="r1a7d",
+                       ref="tasks.r1a7d_tasks.pick_place_cylinder_r1a7d_dex2_5.pickplace_cylinder_r1a7d_dex2_5_joint_env_cfg:PickPlaceR1A7DDEX25JointEnvCfg"),
 }
 KIND = {
     # root height that puts the robot on the floor; footprint (robot frame, x forward) for the free-spot search;
@@ -104,12 +110,16 @@ def on_floor(info, x, y):
     return False
 
 
+SEARCH_RADIUS = 20.0  # [m] free-spot search around the middle of the scene (large scenes: give --robot-pose)
+
+
 def free_spot(info, base):
-    """Free floor spot closest to the middle of the scene (yaw 0), searched on a 0.25 m grid."""
+    """Free floor spot closest to the middle of the scene (yaw 0), searched on a 0.25 m grid within SEARCH_RADIUS."""
     b = info.bounds
     cx, cy = (b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2
     step = 0.25
-    nx, ny = int((b.hi[0] - b.lo[0]) / step / 2) + 1, int((b.hi[1] - b.lo[1]) / step / 2) + 1
+    nx = min(int((b.hi[0] - b.lo[0]) / step / 2) + 1, int(SEARCH_RADIUS / step))
+    ny = min(int((b.hi[1] - b.lo[1]) / step / 2) + 1, int(SEARCH_RADIUS / step))
     cands = sorted(((cx + i * step, cy + j * step) for i in range(-nx, nx + 1) for j in range(-ny, ny + 1)),
                    key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
     for x, y in cands:
@@ -207,13 +217,9 @@ def spec_source(args, spec, robots, poses):
     return "\n".join(lines)
 
 
-def register_in_package(pkg_dir, module):
-    p = os.path.join(pkg_dir, "__init__.py")
-    s = open(p).read()
-    if f"from . import {module}" not in s:
-        with open(p, "w") as f:
-            f.write(s.rstrip("\n") + f"\nfrom . import {module}  # generated by tools/create_usd_task.py\n")
-        print(f"  registered in {os.path.relpath(p, REPO)}")
+# Generated task packages live in tasks/usd_tasks/, whose __init__.py imports every sub-package: generating a task
+# only adds files, no existing file is changed.
+USD_TASKS_DIR = os.path.join(REPO, "tasks", "usd_tasks")
 
 
 def generate(args, spec, robots, poses):
@@ -228,7 +234,7 @@ def generate(args, spec, robots, poses):
         module = f"{name_s}_{key.replace('-', '_')}"
         cls = camel(args.name) + camel(prof["suffix"]) + "EnvCfg"
         ref_mod, ref_cls = prof["ref"].split(":")
-        pkg_dir = os.path.join(REPO, "tasks", prof["pkg"])
+        pkg_dir = USD_TASKS_DIR
         env_body = (
             f'"""{task_id}: USD scene {args.name} + the robot setup of {ref_cls}.\n\n'
             f'The robot standing pose is set in tasks/common_scene/{spec_mod}.py (SPEC["robots"]["{key}"])."""\n\n'
@@ -247,13 +253,14 @@ def generate(args, spec, robots, poses):
             "gym.register(\n"
             f'    id="{task_id}",\n'
             '    entry_point="isaaclab.envs:ManagerBasedRLEnv",\n'
-            f'    kwargs={{"env_cfg_entry_point": env_cfg.{cls}}},\n'
+            f'    kwargs={{"env_cfg_entry_point": env_cfg.{cls},\n'
+            f'            "unitree": {{"robot_type": "{prof["robot_type"]}", "end_effector": "{key.split("-", 1)[1]}"}}}},\n'
             "    disable_env_checker=True,\n"
             ")\n")
         write_generated(os.path.join(pkg_dir, module, "env_cfg.py"), env_body, args.force)
         write_generated(os.path.join(pkg_dir, module, "__init__.py"), init_body, args.force)
-        register_in_package(pkg_dir, module)
-        commands.append((key, task_id, f"python sim_main.py --device cpu --task {task_id} {prof['hand']} --robot_type {prof['robot_type']}"))
+        hand = f" {prof['hand']}" if prof["hand"] else ""
+        commands.append((key, task_id, f"python sim_main.py --device cpu --task {task_id}{hand} --robot_type {prof['robot_type']}"))
     return spec_path, commands
 
 
@@ -299,7 +306,8 @@ def main():
         else:
             spot = free_spot(info, base)
             if spot is None:
-                raise SystemExit("[create_usd_task] no free floor spot found - give one with --robot-pose x,y,yaw_deg")
+                raise SystemExit(f"[create_usd_task] no free floor spot within {SEARCH_RADIUS:.0f} m of the scene middle - "
+                                 "give one with --robot-pose x,y,yaw_deg (or put a prim named RobotBase into the USD)")
             pose, src = (spot[0], spot[1], 0.0), "free floor spot near the middle of the scene"
         hits = info.obstacles(footprint(pose[0], pose[1], pose[2], base, margin=0.02))
         warn = f"  ! overlaps {info.rel(hits[0].path)}" if hits else ""
@@ -335,6 +343,10 @@ def main():
         print("  " + c)
     print(f"\nRobot standing pose: edit {rel}:{line}  (SPEC[\"robots\"][<robot>]: pos [x, y, z], yaw_deg, joint_pos)")
     print("  or re-run with --robot-pose x,y,yaw_deg --force, or put a prim named RobotBase into the USD.")
+    print("RESULT_JSON " + json.dumps({"tasks": [t for _, t, _ in commands], "spec": rel, "spec_line": line,
+                                         "scene_dir": os.path.relpath(dest, REPO),
+                                         "poses": {k: [round(v[0], 3), round(v[1], 3), round(math.degrees(v[2]), 1)]
+                                                   for k, v in poses.items()}}))
     if args.check:
         print("\nChecking the tasks (headless) ...")
         for key, task_id, _ in commands:

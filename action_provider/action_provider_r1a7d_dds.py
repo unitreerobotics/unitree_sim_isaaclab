@@ -3,10 +3,10 @@
 """DDS action provider for the Unitree R1-A7-D (same structure as the G1-D provider, R1-A7-D joints / motors).
 
 * rt/lowcmd: motors 15..28 -> arms, 13 -> waist yaw, 29 / 30 -> head pitch / yaw (xr_teleoperate R1_A7_JointIndex)
-* Dex1 grippers: lowcmd motors 31 / 33 (real "internal" wiring, unirobot r1_a7_d) or rt/dex1/*/cmd (same mapping
+* Dex1 grippers: lowcmd motors 31 / 33 (wired to the body like on the real robot) or rt/dex1/*/cmd (same mapping
   as the G1-D)
 * Dex2-5 tendon hands (r1_d_with_dex2_5.urdf): torque-only lowcmd motors 31 / 32 (left fingers, thumb) and
-  33 / 34 (right fingers, thumb), like unirobot ``r1_a7_d/dex2_5`` (action_provider/dex2_5_torque.py)
+  33 / 34 (right fingers, thumb), like the real hand (action_provider/dex2_5_torque.py)
 * rt/cmd_vel (``r1a7d_mobile``, normalized): linear.x / angular.z drive the base, linear.z the column, with
   the response in robots/sysid/r1a7d.py (twist-module slew limits, 600 ms command timeout; not identified on the
   real robot yet); the column is limited to its 840 mm soft limit.

@@ -2,7 +2,7 @@
 # License: Apache License, Version 2.0
 """Unitree Dex2-5 tendon hand: joints, motor layout and the simulated transmission.
 
-Real hand (unirobot ``end_effector.unitree.dex2_5``, "internal" wiring): two motors per hand, ``[four fingers, thumb]``,
+Real hand (wired to the body): two motors per hand, ``[four fingers, thumb]``,
 on the body rt/lowcmd / rt/lowstate slots 31 / 32 (left) and 33 / 34 (right). The motors are torque controlled only
 (``mode = 1``, ``q = dq = kp = kd = 0``, ``tau`` in +-0.3 Nm): a positive torque closes, a negative one opens, zero
 torque does not open the hand (simulated: it keeps holding what it has grasped, see ``DEX2_5_HOLD_GRIP``). The motor ``q`` / ``dq`` feedback is a diagnostic value, not a finger angle.
@@ -20,7 +20,7 @@ This module has no simulator imports (it is also used by the keyboard tools).
 DEX2_5_SIDES = ("left", "right")
 DEX2_5_MOTORS = ("fingers", "thumb")  # motor order per hand
 DEX2_5_LOWCMD_SLOTS = {"left": (31, 32), "right": (33, 34)}  # (fingers, thumb) in rt/lowcmd / rt/lowstate
-DEX2_5_MAX_TORQUE = 0.3  # [Nm] motor torque limit (unirobot qtau_limits)
+DEX2_5_MAX_TORQUE = 0.3  # [Nm] motor torque limit of the real hand
 
 _MOTOR_JOINT_IDS = {"fingers": ("21", "22", "31", "32", "41", "42", "51", "52"), "thumb": ("11", "12")}
 

@@ -23,7 +23,7 @@ from tasks.common_config import  G1DRobotPresets  # isort: skip
 from robots.robot_assets import apply_material_finish
 from robots.unitree_g1d import G1D_UPPER_BODY_FINISH
 from tasks.common_config.g1d_camera_configs import G1DCameraPresets
-from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager
+from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager, reset_root_state_uniform
 
 # import public scene configuration
 from tasks.common_scene.base_scene_pickplace_redblock import TableRedBlockSceneCfg
@@ -171,7 +171,7 @@ class PickPlaceRedBlockG1DDEX1JointEnvCfg(UnitreeManagerBasedRLEnvCfg):
 
         # register "reset object" event
         self.event_manager.register("reset_object_self", SimpleEvent(
-            func=lambda env: base_mdp.reset_root_state_uniform(
+            func=lambda env: reset_root_state_uniform(
                 env,
                 torch.arange(env.num_envs, device=str(env.device)),
                 pose_range={"x": [-0.1, 0.1], "y": [-0.05, 0.05]},

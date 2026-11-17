@@ -5,7 +5,7 @@
     python tools/dex2_5_test.py --device cpu --viz none
 
 Runs the Dex2-5 task without DDS: the action provider gets the lowcmd a real client would send (torque-only
-motors 31 / 32 = left fingers, thumb and 33 / 34 = right fingers, thumb; unirobot r1_a7_d/dex2_5) from a stub and
+motors 31 / 32 = left fingers, thumb and 33 / 34 = right fingers, thumb) from a stub and
 the test checks the simulated hands and the rt/lowstate values. Prints ``TEST`` lines; exit code 0 = all passed.
 
 1. torque control: close / open, zero torque keeps the pose, the four motors are independent, a disabled slot
@@ -43,7 +43,7 @@ cfg.scene.world_camera = None  # no rendering needed
 cfg.episode_length_s = 1.0e6  # no time-out reset during the test
 
 TAU = 0.3  # [Nm] motor torque limit of the real hand
-TAU_RATE = 0.6  # [Nm/s] torque ramp of the unirobot runtime
+TAU_RATE = 0.6  # [Nm/s] torque ramp used on the real robot
 # cylinder axis in <side>_0_link (x along the fingers, palm at y = -+0.015, z = finger stacking axis): in front of
 # the palm, between the thumb (x < 0.025) and the finger bases (x > 0.07); 4 mm clearance for the 18 mm radius
 GRASP_POINT = {"left": (0.05, -0.037, 0.0), "right": (0.05, 0.037, 0.0)}
@@ -147,7 +147,7 @@ with launch_simulation(cfg, a):
         return dds_lowstate_arrays(env, pos, vel, torque)
 
     def run(seconds, tau=None, ramp=True, each_step=None):
-        """Step the task; ``tau``: target torque of the four motors, ramped up from zero like the unirobot runtime
+        """Step the task; ``tau``: target torque of the four motors, ramped up from zero like on the real robot
         (a zero target, a smaller torque or the other direction is applied at once). Returns the time after
         which the closure stopped changing."""
         if tau is not None:

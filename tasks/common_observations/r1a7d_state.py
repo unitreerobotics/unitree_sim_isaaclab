@@ -7,11 +7,11 @@ Joints are looked up by name, the state is published through the same ``g129`` (
 DDS objects as the G1 / G1-D. lowstate motor slots (xr_teleoperate R1_A7_JointIndex):
 
 * 0 / 1   : left / right drive wheel
-* 12      : lift column motor, q = height / kColumnRadius_m (0.00382 m/rad), sum of the two lift stages
+* 12      : lift column motor, q = height / 0.00382 m/rad, sum of the two lift stages
 * 13      : waist yaw
 * 15..28  : arms (same joint names / order as the G1)
 * 29 / 30 : head pitch / head yaw
-* 31 / 33 : left / right Dex1 gripper motor (DDS only; unirobot "internal" wiring, q 0 closed .. 5.4 open)
+* 31 / 33 : left / right Dex1 gripper motor (DDS only; real wiring on the body lowcmd, q 0 closed .. 5.4 open)
 * 31..34  : with Dex2-5 hands instead: left fingers, left thumb, right fingers, right thumb motor (DDS only;
             torque motors, see tasks/common_observations/dex2_5_state.py)
 * others  : not present on the R1-A7-D (read 0)

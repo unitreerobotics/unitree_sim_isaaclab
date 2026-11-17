@@ -6,7 +6,8 @@ The simulated base is velocity-controlled; to make it respond like the real one,
 the response of each axis (action_provider/base_response.py):
 
     command (0 after ``cmd_timeout`` without a message) -> dead time ``delay`` -> ``gain`` -> rate limit
-    (``accel`` while speeding up, ``decel`` while slowing down / reversing) -> first-order lag ``tau`` -> base velocity
+    (``accel`` while speeding up, ``decel`` while slowing down / reversing; ``accel_neg`` / ``decel_neg`` for the
+    negative direction if it differs) -> first-order lag ``tau`` -> base velocity
 
 and the published base state (odometry, lift) lags the simulated motion by ``odom_latency``.
 
@@ -29,6 +30,10 @@ class AxisResponse:
     accel: Optional[float] = None  # [unit/s^2] while speeding up; None: no limit
     decel: Optional[float] = None  # [unit/s^2] while slowing down or reversing; None: no limit
     tau: float = 0.0  # [s] first-order lag; 0: none
+    # negative direction (backward / turning right / down), if it differs: speeding up towards negative values,
+    # slowing down from negative values; None: same as accel / decel
+    accel_neg: Optional[float] = None
+    decel_neg: Optional[float] = None
 
 
 @dataclass(frozen=True)

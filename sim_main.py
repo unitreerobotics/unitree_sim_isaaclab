@@ -92,6 +92,12 @@ parser.add_argument("--seed", type=int, default=42, help="environment seed")
 parser.add_argument("--camera_calib", type=str, default=None,
                     help="camera calibration file (uniclib_calibration json) used to create the cameras; "
                          "default: $UNITREE_CAMERA_CALIB or robots/uniclib_calibration.json")
+parser.add_argument("--sim_api", action="store_true", default=False,
+                    help="enable the simulation API (sim_api/server.py: pause / resume / stepped mode / reset with seed / "
+                         "state, rewards, terminations / manifest) on 127.0.0.1:--sim_api_port; off: no change")
+parser.add_argument("--sim_api_port", type=int, default=55570, help="port of the simulation API (ZMQ REQ/REP, localhost)")
+parser.add_argument("--sim_api_mode", type=str, default="realtime", choices=["realtime", "stepped"],
+                    help="realtime: runs at --step_hz as usual; stepped: advances only on API step requests")
 # add Isaac Lab launcher parameters
 add_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -552,11 +558,26 @@ def main(env_cfg):
         setup_signal_handlers(controller)
 
     print("Note: The DDS in Sim transmits messages on channel 1. Please ensure that other DDS instances use the same channel for message exchange by setting: ChannelFactoryInitialize(1).")
+    sim_api = None
     try:
         # start controller - start asynchronous components
         print("========= start controller =========")
         controller.start()
         print("========= start controller success =========")
+
+        if args_cli.sim_api:  # optional simulation API (pause / step / reset with seed / state), see sim_api/server.py
+            if args_cli.replay_data:
+                print("[sim_api] not available with --replay_data")
+            else:
+                try:
+                    from sim_api.server import SimApiServer
+
+                    sim_api = SimApiServer(env, env_cfg, args_cli, controller, port=args_cli.sim_api_port,
+                                           mode=args_cli.sim_api_mode)
+                    sim_api.start()
+                except Exception as e:
+                    sim_api = None
+                    print(f"[sim_api] failed to start, continuing without it: {e}")
 
         # main loop - execute in main thread to support rendering
         last_stats_time = time.time()
@@ -571,6 +592,11 @@ def main(env_cfg):
         # use torch.inference_mode() and exception suppression
         with contextlib.suppress(KeyboardInterrupt), torch.inference_mode():
             while simulation_app.is_running() and controller.is_running:
+                if sim_api is not None:  # API requests between two control steps; paused / stepped: render only
+                    sim_api.process()
+                    if not sim_api.should_step():
+                        sim_api.idle()
+                        continue
                 current_time = time.time()
                 loop_count += 1
                 if not args_cli.replay_data:
@@ -646,6 +672,8 @@ def main(env_cfg):
 
                 # execute control step (in main thread, support rendering)
                 controller.step()
+                if sim_api is not None:
+                    sim_api.after_step()
                 if follow_camera is not None:
                     follow_camera.update()
 
@@ -695,6 +723,8 @@ def main(env_cfg):
     finally:
         # clean up resources
         print("\nclean up resources...")
+        if sim_api is not None:
+            sim_api.stop()
         controller.cleanup()
         image_server.stop()
         env.close()

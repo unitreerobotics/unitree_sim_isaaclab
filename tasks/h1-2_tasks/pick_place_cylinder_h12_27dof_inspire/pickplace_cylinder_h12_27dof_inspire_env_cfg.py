@@ -20,7 +20,7 @@ from . import mdp
 # use Isaac Lab native event system
 
 from tasks.common_config import  H12RobotPresets, CameraPresets  # isort: skip
-from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager
+from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager, reset_root_state_uniform
 
 from tasks.common_scene.h12_table_height import lift_table_scene_for_h12
 # import public scene configuration
@@ -160,7 +160,7 @@ class PickPlaceH1227dofInspireBaseFixEnvCfg(UnitreeManagerBasedRLEnvCfg):
 
         # register "reset object" event
         self.event_manager.register("reset_object_self", SimpleEvent(
-            func=lambda env: base_mdp.reset_root_state_uniform(
+            func=lambda env: reset_root_state_uniform(
                 env,
                 torch.arange(env.num_envs, device=str(env.device)),
                 pose_range={"x": [-0.05, 0.05], "y": [0.0, 0.05]},

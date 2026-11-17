@@ -6,6 +6,24 @@ event manager
 import torch
 from isaaclab.managers import SceneEntityCfg
 import isaaclab.envs.mdp as base_mdp
+from isaaclab.managers import EventTermCfg
+
+
+def reset_root_state_uniform(env, env_ids, pose_range, velocity_range, asset_cfg=SceneEntityCfg("robot")):
+    """Reset an asset's root pose / velocity uniformly within the given ranges (Isaac Lab 3.0).
+
+    In Isaac Lab 3.0 ``isaaclab.envs.mdp.reset_root_state_uniform`` is a ManagerTermBase class: the event manager
+    builds it with ``(cfg, env)`` and then calls it. Calling the class like the former function passes the ranges to
+    its constructor (``__init__() got an unexpected keyword argument 'pose_range'``). This builds the term once per
+    environment, as the event manager does, and calls it.
+    """
+    term = getattr(env, "_unitree_root_reset_term", None)
+    if term is None:
+        cfg = EventTermCfg(func=base_mdp.reset_root_state_uniform, mode="reset",
+                           params={"pose_range": {}, "velocity_range": {}})
+        term = base_mdp.reset_root_state_uniform(cfg, env)
+        env._unitree_root_reset_term = term
+    return term(env, env_ids, pose_range=pose_range, velocity_range=velocity_range, asset_cfg=asset_cfg)
 
 
 class SimpleEvent:
@@ -48,7 +66,7 @@ class MultiObjectEvent:
         
         for config in self.reset_configs:
             try:
-                result = base_mdp.reset_root_state_uniform(
+                result = reset_root_state_uniform(
                     env=env,
                     env_ids=env_ids,
                     pose_range=config.get("pose_range", {}),
@@ -104,7 +122,7 @@ class BatchObjectEvent:
                 else:
                     velocity_range = {}
                 
-                result = base_mdp.reset_root_state_uniform(
+                result = reset_root_state_uniform(
                     env=env,
                     env_ids=env_ids,
                     pose_range=pose_range,

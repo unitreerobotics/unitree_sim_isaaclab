@@ -60,7 +60,7 @@ from unitree_sdk2py.utils.crc import CRC  # noqa: E402
 HANDS = ("dex1", "dex2_5", "o6")
 ARM_SLOTS = {"left": 0, "right": 7}
 NUM_MOTORS = 14
-DEX2_5_TORQUE_RATE = 0.6  # Nm/s (unirobot qtau_rate_limit)
+DEX2_5_TORQUE_RATE = 0.6  # Nm/s torque ramp (as on the real robot)
 O6_RATE = 1.0  # closure fraction per second while Z / X is held
 _TASK_NAME = re.compile(r'"task_name"\s*:\s*"([^"]*)"')
 
@@ -186,7 +186,7 @@ class R17AKeyboardTeleop:
 
         if self.hand == "dex2_5":
             for s, close_k, open_k in (("left", "z", "x"), ("right", "c", "v"))[:len(self.sides)]:
-                goal = axis(close_k, open_k) * DEX2_5_MAX_TORQUE  # like the unirobot runtime: ramp up, release at once
+                goal = axis(close_k, open_k) * DEX2_5_MAX_TORQUE  # like on the real robot: ramp up, release at once
                 step = DEX2_5_TORQUE_RATE * dt
                 self.hand_tau[s] = 0.0 if goal == 0.0 else clamp(goal, self.hand_tau[s] - step, self.hand_tau[s] + step)
         elif self.hand == "dex1":

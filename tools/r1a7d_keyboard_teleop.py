@@ -13,7 +13,7 @@ Same DDS topics as the real robot / xr_teleoperate (DDS domain 1):
     head      rt/lowcmd   motors 29 / 30 (head pitch / yaw)
     grippers  rt/dex1/{left,right}/cmd (unitree_go/MotorCmds: q in [0 closed, 5.4 open])
     Dex2-5    rt/lowcmd   motors 31 / 32 (left fingers, thumb), 33 / 34 (right fingers, thumb): torque only
-              (mode 1, q = dq = kp = kd = 0, tau +-0.3 Nm ramped with 0.6 Nm/s; like unirobot r1_a7_d/dex2_5)
+              (mode 1, q = dq = kp = kd = 0, tau +-0.3 Nm ramped with 0.6 Nm/s, like the real hand)
     base+lift rt/cmd_vel (geometry_msgs/Twist, NORMALIZED [-1, 1]: linear.x, angular.z, linear.z = column)
     state     rt/state_vel (normalized), rt/height_state (z = column height [mm]), rt/height_alarm,
               rt/lowstate (Dex2-5: motors 31..34), rt/sim_state (task name -> end effector)
@@ -78,7 +78,7 @@ R1A7D_URDF = {hand: os.path.join(_REPO, "assets", "urdf", "r1_d_description", f"
               for hand, name in (("dex1", "dex1_1"), ("dex2_5", "dex2_5"))}
 # tool point in <side>_wrist_yaw_link: between the Dex1 fingers / in the Dex2-5 palm, at the finger bases
 TCP_OFFSET = {"dex1": (0.15, 0.0, 0.02), "dex2_5": (0.12, 0.0, 0.02)}
-DEX2_5_TORQUE_RATE = 0.6  # Nm/s (unirobot qtau_rate_limit)
+DEX2_5_TORQUE_RATE = 0.6  # Nm/s torque ramp (as on the real robot)
 HANDS = ("dex1", "dex2_5")
 _TASK_NAME = re.compile(r'"task_name"\s*:\s*"([^"]*)"')  # in the rt/sim_state JSON (its scene state is not parsed)
 
@@ -242,7 +242,7 @@ class R1A7DKeyboardTeleop:
 
         for s, close_k, open_k in (("left", "z", "x"), ("right", "c", "v")):
             if self.hand == "dex2_5":
-                # like the unirobot runtime: ramp to +-0.3 Nm while a key is held, zero at once when released
+                # like on the real robot: ramp to +-0.3 Nm while a key is held, zero at once when released
                 goal = ((1 if close_k in held else 0) - (1 if open_k in held else 0)) * DEX2_5_MAX_TORQUE
                 step = DEX2_5_TORQUE_RATE * dt
                 self.hand_tau[s] = 0.0 if goal == 0.0 else clamp(goal, self.hand_tau[s] - step, self.hand_tau[s] + step)

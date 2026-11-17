@@ -8,10 +8,15 @@ from typing import Optional
 from robots.sysid import AxisResponse
 
 
-def slew(cur: float, target: float, accel: Optional[float], decel: Optional[float], dt: float) -> float:
-    """Move ``cur`` towards ``target``: ``accel`` while speeding up, ``decel`` while slowing down or reversing."""
+def slew(cur: float, target: float, accel: Optional[float], decel: Optional[float], dt: float,
+         accel_neg: Optional[float] = None, decel_neg: Optional[float] = None) -> float:
+    """Move ``cur`` towards ``target``: ``accel`` while speeding up, ``decel`` while slowing down or reversing
+    (``accel_neg`` / ``decel_neg``: the same towards / from negative values, None: as accel / decel)."""
     speeding_up = abs(target) > abs(cur) and (cur == 0.0 or (target > 0) == (cur > 0))
-    limit = accel if speeding_up else decel
+    if speeding_up:
+        limit = accel_neg if (target < 0 and accel_neg is not None) else accel
+    else:
+        limit = decel_neg if (cur < 0 and decel_neg is not None) else decel
     if limit is None:
         return target
     step = limit * dt
@@ -34,7 +39,8 @@ class AxisResponseSim:
     def step(self, cmd: float) -> float:
         self._queue.append(cmd)
         u = self.p.gain * self._queue.popleft()
-        self.r = slew(self.r, u, self.p.accel, self.p.decel, self.dt)
+        p = self.p
+        self.r = slew(self.r, u, p.accel, p.decel, self.dt, p.accel_neg, p.decel_neg)
         self.y += (self.r - self.y) * self._k
         return self.y
 

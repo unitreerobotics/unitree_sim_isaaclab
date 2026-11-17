@@ -2,7 +2,7 @@
 # License: Apache License, Version 2.0
 """Torque control of the simulated Unitree Dex2-5 tendon hands (see robots/dex2_5_hand.py).
 
-Like the real hand (unirobot ``Dex2_5Interface``) the two motors of a hand - four fingers, thumb - are commanded
+Like the real hand, the two motors of a hand - four fingers, thumb - are commanded
 with a torque only: rt/lowcmd motors 31 / 32 (left) and 33 / 34 (right), ``mode = 1`` and ``tau`` in +-0.3 Nm
 (``q`` / ``dq`` / ``kp`` / ``kd`` are ignored: the hand has no position control). Positive closes, negative opens.
 

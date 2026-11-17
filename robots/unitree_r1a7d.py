@@ -29,6 +29,7 @@ from isaaclab.assets.articulation import ArticulationCfg
 
 from robots.dex2_5_hand import DEX2_5_ARMATURE, DEX2_5_DAMPING, DEX2_5_JOINT_EXPR, DEX2_5_STIFFNESS
 from robots.robot_assets import robot_spawn_cfg
+from robots.sysid.r1a7d import R1A7D_GEAR_VMAX, R1A7D_MAX_ANGULAR_VEL  # noqa: F401  (re-exported)
 
 project_root = os.environ.get("PROJECT_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -43,7 +44,7 @@ R1A7D_DEX1_FINGER_CLOSED = 0.0
 R1A7D_LIFT_JOINTS = ("lift_stage1_joint", "lift_stage2_joint")
 R1A7D_LIFT_STAGE_MAX = 0.425
 R1A7D_LIFT_SOFT_MAX = 0.84  # [m] column soft limit (850 mm travel, [0, ~840] mm)
-R1A7D_COLUMN_RADIUS = 0.003820  # [m/rad] column motor: height = q * kColumnRadius_m (lowstate motor 12)
+R1A7D_COLUMN_RADIUS = 0.003820  # [m/rad] column motor: height = q * radius (lowstate motor 12)
 # default lift: 0.27 m per stage puts the shoulders at ~1.05 m, the height of the fixed-base G1 shoulders
 R1A7D_LIFT_DEFAULT = 0.27
 R1A7D_WAIST_YAW_JOINT = "waist_yaw_joint"  # lowcmd/lowstate motor 13
@@ -55,9 +56,8 @@ R1A7D_WHEEL_SEPARATION = 2 * 0.1968
 R1A7D_BASE_HEIGHT = 0.155  # base_link above the floor with the wheels / casters on the ground
 
 # R1-A5/A7D twist module (rt/cmd_vel / rt/state_vel are normalized to [-1, 1]):
-R1A7D_GEAR_VMAX = {"low": 0.5, "mid": 1.0, "high": 1.5}  # kGearLinearVel_mps [m/s]
+# gear speeds / max yaw rate measured on the real robot (robots/sysid/r1a7d.py; nominal 0.5 / 1.0 / 1.5 m/s)
 R1A7D_GEAR = os.environ.get("UNITREE_R1A7D_GEAR", "low")  # simulated gear (env UNITREE_R1A7D_GEAR=low|mid|high)
-R1A7D_MAX_ANGULAR_VEL = 1.2  # kMaxAngularVel_rad [rad/s]
 # base / column response (slew limits, column speed, command timeout, state rate): robots/sysid/r1a7d.py
 
 # Appearance: link colors are the ones in the URDF; the finish (metallic / roughness) is applied at

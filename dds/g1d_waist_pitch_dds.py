@@ -4,7 +4,7 @@
 DDS bridge for the Unitree G1-D waist pitch motor (same topics as the real G1-D flagship).
 
 On the real G1-D the waist pitch motor (body motor 14) is not driven through rt/lowcmd but through its own
-topics (unirobot ``motor_topics``: ``waist_pitch_joint`` -> rt/waistpitchstate / rt/waistpitchcmd):
+topics (``waist_pitch_joint`` -> rt/waistpitchstate / rt/waistpitchcmd):
 
 Subscribed:
     rt/waistpitchcmd     unitree_hg/MotorCmd_     q = waist pitch target [rad] (positive = bend forward)

@@ -241,6 +241,14 @@ Upload (token with write access to the `unitreerobotics` organization; only new 
 Robots may be given either as USD or as URDF (`robots/robot_assets.py`): a URDF is converted to USD on first use and cached in `assets/robots/.urdf_cache/`. G1-D and R1-A7-D are loaded from
 `assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf` (G1-D Dex3: `g1_d_dex3_1.urdf` in the same folder) and `assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf` (R1-A7-D Dex2-5: `r1_d_with_dex2_5.urdf` in the same folder). The R1-7A robots are assembled from the single-arm URDFs in `assets/urdf/r1_7a_description` (`robots/r17a_urdf.py`).
 
+### Sim Launcher (web UI, recommended)
+
+```bash
+python launcher.py        # opens http://127.0.0.1:8090
+```
+
+One page for the whole workflow (see <a href="launcher/README.md">launcher/README.md</a>): pick a task by robot / end effector / scene and start it (the matching `--robot_type` and hand DDS flags are derived from the task; live log, start-up progress and camera images); create tasks from a scene USD + robots / end effectors (front end of `tools/create_usd_task.py`); connect the real robot (DDS domain 0, chosen network interface) next to the simulation (DDS domain 1) to monitor both, record, mirror the real commands into the simulation, replay recordings into it, run base excitation sequences and fit the base / lift response into `robots/sysid/<robot>.py`; and connect agents through MCP (`launcher/mcp_server.py`) or the HTTP API. Joint commands are never sent to the real robot.
+
 ### 2.5 Teleoperation
 
 ```bash
@@ -280,6 +288,7 @@ Main arguments:
 - `--render_sync`: wait for the GPU at every render (exactly synchronous images, slower). By default an image may be one render old.
 - `--image_server_in_process`: run the image server in the simulator process (old behaviour; by default it runs in its own process).
 - `--view_camera` (`auto` | `world` | `follow` | `none`): viewport camera at start-up. `world` = fixed overview camera `/World/PerspectiveCamera`, `follow` = chase camera behind the robot `/World/FollowCamera` (follows position and heading), `auto` = `follow` for mobile robots (G1-D, R1-A7-D, `Wholebody` tasks), else `world`. Both can be selected any time in the viewport camera menu; they are plain USD cameras and cost nothing while not viewed.
+- `--sim_api` (off by default): simulation API on `127.0.0.1:--sim_api_port` (default 55570) for agents, scripts and RSI experiments (`sim_api/server.py`): pause / resume, `--sim_api_mode stepped` (the simulation advances only on request, optionally with joint targets), reset with a seed, synchronous robot / object / reward / termination state, episode information and a manifest generated from the running configuration. Use it through the Sim Launcher (MCP, HTTP, Python SDK `launcher/client.py`). Without the flag nothing changes.
 
 DDS topics per robot (domain 1):
 
@@ -289,15 +298,15 @@ DDS topics per robot (domain 1):
 | G1-D | `rt/lowcmd`, `rt/lowstate` (waist yaw 12, arms 15–28; waist pitch: `rt/waistpitchcmd` → `rt/waistpitchstate`, also lowstate 13/14, lowcmd 13 when enabled) | Dex1: lowcmd/lowstate 31 (left) / 33 (right), or `rt/dex1/{left,right}/*`; Dex3: `rt/dex3/{left,right}/*` | `rt/cmd_vel_no_limit`, `rt/cmd_hispeed` → `rt/hispeed_state`, `rt/slamware_ros_sdk_server_node/odom` |
 | R1-A7-D | `rt/lowcmd`, `rt/lowstate` (column 12, waist 13, arms 15–28, head 29/30) | Dex1: lowcmd/lowstate 31 (left) / 33 (right), or `rt/dex1/{left,right}/*`; Dex2-5: lowcmd/lowstate 31 / 32 (left fingers, thumb), 33 / 34 (right fingers, thumb), torque only | `rt/cmd_vel` (normalized) → `rt/state_vel`, `rt/height_state`, `rt/height_alarm` |
 
-G1-D / R1-A7-D follow the real robots' unirobot layout: the Dex1 grippers are lowcmd motors 31 / 33 ("internal" wiring, motor q 0 closed … 5.4 open, used when the slot has mode 1 and kp > 0; they then take precedence over `rt/dex1/*`), and the G1-D waist pitch is commanded on `rt/waistpitchcmd` (unitree_hg `MotorCmd_`). Until `rt/waistpitchcmd` is received, lowcmd motor 13 drives the waist pitch only if its mode is 1. The lowstate lists both gripper motors and the waist pitch on 13 and 14.
+G1-D / R1-A7-D use the same DDS layout as the real robots: the Dex1 grippers are lowcmd motors 31 / 33 (or `rt/dex1/*`); the G1-D waist pitch is commanded on `rt/waistpitchcmd`.
 
-The Dex2-5 tendon hands (R1-A7-D) are controlled like on the real robot (unirobot `r1_a7_d/dex2_5`, "internal" wiring): each hand has two torque-only motors, four fingers and thumb, on lowcmd motors 31 / 32 (left) and 33 / 34 (right). A slot is used when its mode is 1; only `tau` is read (limited to ±0.3 Nm, positive closes, negative opens; `q`, `kp`, `kd` are ignored). Zero torque does not open the hand: fingers that are stopped by an object keep pressing on it (the transmission is simulated as not back-drivable, `DEX2_5_HOLD_GRIP` in `robots/dex2_5_hand.py`), so a grasped object stays in the hand until an opening torque is sent; fingers that are still moving stop where they are. The lowstate reports the four motors on the same slots; like on the real hand `q` / `dq` are not finger angles (simulated: mean flexion of the motor's joints in rad, 0 = open). The real tendon transmission is not published, so the motor-to-joint torque gains and the joint damping of the simulated hand are assumptions (`robots/dex2_5_hand.py`). No wrist cameras are created for this hand unless the calibration file has a hand-eye result for `r1_d_with_dex2_5`.
+Dex2-5 tendon hands (R1-A7-D): two torque-only motors per hand, lowcmd 31 / 32 (left) and 33 / 34 (right); only `tau` is used (±0.3 Nm, positive closes). A grasped object stays in the hand at zero torque until an opening torque is sent. Details: `robots/dex2_5_hand.py`.
 
-R1-7A (fixed-base 7-DOF arm; no real-robot DDS interface exists yet, the simulated one follows the robots above): each robot is one left arm, its joints J1..J7 are lowcmd/lowstate motors 0–6. The Dex1 gripper is lowcmd/lowstate 31 or `rt/dex1/left/*` (as the R1-A7-D left gripper), the Dex2-5 hand is the torque motors 31 / 32 (as the R1-A7-D left hand). The LinkerHand O6 has the topics `rt/linkerhand/{left,right}/cmd` / `state` (unitree_go `MotorCmds_` / `MotorStates_`, 6 motors in the LinkerHand SDK order thumb flex, thumb abduction, index, middle, ring, pinky; `q` = raw angle 0–255, 255 = open; the distal finger joints follow by the URDF coupling). The joint drives of the hands are assumptions (`robots/linkerhand_o6.py`); the O6 hand comes from `R1_7a_linkerhandO6_left.urdf`. Mounting: the arm base stands either flush on the table top at the robot-side edge ("table") or on a column on the floor right in front of the table edge, 0.15 m above the table top ("column"). Every R1-7A task can use both: add `-Table-` or `-Column-` before `-Joint` (e.g. `Isaac-PickPlace-Cylinder-R17A-Dex1-Column-Joint`); the plain task ids keep their default (cylinder / red block: table, stacking: column). See `tasks/r17a_tasks/r17a_env_cfg.py` and `tasks/common_config/r17a_robot_configs.py`.
+R1-7A (one left arm): joints J1–J7 are lowcmd / lowstate motors 0–6; Dex1 and Dex2-5 as the R1-A7-D left hand; the LinkerHand O6 uses `rt/linkerhand/left/cmd` / `state`. Add `-Table-` or `-Column-` before `-Joint` in the task name to choose the mounting.
 
-The R1-A7-D speed gear can be set with the environment variable `UNITREE_R1A7D_GEAR=low|mid|high` (default `low`).
+R1-A7-D speed gear: `UNITREE_R1A7D_GEAR=low|mid|high` (default `low`).
 
-Base / lift response: the commanded base velocity reaches the simulated base the way it does on the real robot — after a dead time, limited in acceleration / deceleration and through a short first-order lag — and the published base state (odometry, lift) lags the motion like the real one. The parameters are kept per robot in `robots/sysid/` (`g1d.py`, `r1a7d.py`; the model is `action_provider/base_response.py`). The G1-D values are identified on the real robot (forward: 0.14 s dead time, 0.35 m/s² acceleration, 1.2 m/s² deceleration; yaw: 0.10 s, 1.8 / 4.0 rad/s²; odometry 0.105 s behind, 20 Hz; lift 0.077 m/s, `rt/hispeed_state.z` normalised to [-1, 1] like the real robot). The R1-A7-D still uses the nominal values of its twist module (`identified=False`). To add another robot, write `robots/sysid/<robot>.py` and set `SYSID` in its action provider.
+The base and lift respond like the real robots (dead time, acceleration / deceleration limits, lag), with parameters identified on the real robots: see `robots/sysid/`.
 
 ### 2.6 Cameras and image server
 
@@ -413,6 +422,8 @@ unitree_sim_isaaclab/
 │   └── utils
 ├── teleimager               [image server (ZMQ + WebRTC), git submodule, branch sim]
 ├── tools                    [keyboard test scripts, arm IK, data conversion, USD tools]
+├── launcher                 [Sim Launcher: web UI, DDS worker (sim domain 1 / real domain 0), calibration, MCP server]
+├── launcher.py              [Sim Launcher entry point]
 ├── auto_setup_env.sh        [environment setup]
 ├── fetch_assets.sh          [asset download]
 └── sim_main.py              [entry point]

@@ -165,6 +165,12 @@ class RobotController:
             total_time = perf_counter() - step_start
             print(f"[Performance] A:{action_time*1000:.1f}ms, E:{env_time*1000:.1f}ms, S:{sleep_time*1000:.1f}ms, T:{total_time*1000:.1f}ms")
             self._profile_counter = 0
+    def set_pacing(self, enabled: bool):
+        """Real-time pacing of step() at config.step_hz (default on). Off: step() returns as soon as the environment
+        has stepped (stepped mode of the simulation API, sim_api/)."""
+        self._step_interval = (1.0 / self.config.step_hz) if enabled else 0.0
+        self._last_step_time = self._perf_counter() if enabled else 0.0
+
     def cleanup(self):
         """clean up the resources"""
         self.stop()

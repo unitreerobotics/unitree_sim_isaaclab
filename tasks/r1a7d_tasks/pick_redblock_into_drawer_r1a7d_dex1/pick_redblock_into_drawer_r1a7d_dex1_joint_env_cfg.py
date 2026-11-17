@@ -22,7 +22,7 @@ from tasks.common_config import  R1A7DRobotPresets  # isort: skip
 from tasks.common_config.r1a7d_camera_configs import R1A7DCameraPresets
 from robots.robot_assets import apply_material_finish
 from robots.unitree_r1a7d import R1A7D_BASE_HEIGHT
-from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager
+from tasks.common_event.event_manager import SimpleEvent, SimpleEventManager, reset_root_state_uniform
 
 # import public scene configuration
 from tasks.common_scene.base_scene_pick_redblock_into_drawer import TablePickRedblockIntoDrawerSceneCfg
@@ -172,7 +172,7 @@ class PickRedblockIntoDrawerR1A7DDEX1JointEnvCfg(UnitreeManagerBasedRLEnvCfg):
 
         # register "reset object" event
         self.event_manager.register("reset_object_self", SimpleEvent(
-            func=lambda env: base_mdp.reset_root_state_uniform(
+            func=lambda env: reset_root_state_uniform(
                 env,
                 torch.arange(env.num_envs, device=str(env.device)),
                 pose_range={"x": [-0.3, 0.25], "y": [0, 0.1]},

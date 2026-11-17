@@ -8,12 +8,12 @@ USD-imported G1-D whatever the joint order is.
 
 DDS: the state is published through the same ``g129`` (rt/lowstate) and ``dex1`` DDS objects as the G1, so
 the existing teleoperation clients work unchanged. The observation keeps 29 motor slots; the published
-rt/lowstate has 35 (real G1-D layout, see unirobot ``g1_d_flagship``):
+rt/lowstate has 35 (real G1-D layout):
 
 * 12 / 13: waist yaw (torso_Joint) / waist pitch (Yaw_Joint, xr_teleoperate layout)
 * 14     : waist pitch again (real flagship slot; also published alone on rt/waistpitchstate)
 * 15..28 : arms (same joints as G1, same order)
-* 31 / 33: left / right Dex1 gripper motor (Dex1 robot only; the Dex3 hands use the ``dex3`` DDS object) (unirobot "internal" wiring, q 0 closed .. 5.4 open)
+* 31 / 33: left / right Dex1 gripper motor (Dex1 robot only, wired to the body like on the real robot; the Dex3 hands use the ``dex3`` DDS object; q 0 closed .. 5.4 open)
 * 31..34 : Dex2-5 hand motors on a robot with Dex2-5 hands (left fingers, left thumb, right fingers, right thumb; see dex2_5_state.py)
 * others  : not present on the G1-D (no legs), read 0. Lift and base go through g1d_mobile_dds.
 """
@@ -64,8 +64,8 @@ def g1_dex1_to_g1d_finger(x):
     return G1D_DEX1_FINGER_OPEN + c * (G1D_DEX1_FINGER_CLOSED - G1D_DEX1_FINGER_OPEN)
 
 
-# Real G1-D / R1-A7-D (unirobot Dex1 "internal" wiring): the grippers are motors of the body lowcmd / lowstate,
-# slot 31 = left, 33 = right, motor q in [0 closed, DEX1_MOTOR_OPEN open] (unirobot dex1_1 qpos_open 5.4).
+# Real G1-D / R1-A7-D: the Dex1 grippers are wired to the body, motors of the lowcmd / lowstate,
+# slot 31 = left, 33 = right, motor q in [0 closed, DEX1_MOTOR_OPEN open] (5.4 on the real gripper).
 DEX1_LOWCMD_SLOTS = {"left": 31, "right": 33}
 DEX1_MOTOR_OPEN = 5.4
 LOWSTATE_SLOTS = 35  # unitree_hg LowState_ / LowCmd_ motor array
