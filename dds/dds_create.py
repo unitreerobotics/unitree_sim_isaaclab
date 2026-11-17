@@ -5,8 +5,8 @@ from dds.dds_master import dds_manager
 def create_dds_objects(args_cli,env):
     publish_names = []
     subscribe_names = []
-    # g129 / h1_2 / g1d / r1a7d / r17a all use the unitree_hg body DDS (rt/lowcmd, rt/lowstate), registered as "g129"
-    if args_cli.robot_type in ("g129", "h1_2", "g1d", "r1a7d", "r17a"):
+    # g129 / h1_2 / g1d / r1a7d / r17a / h2d all use the unitree_hg body DDS (rt/lowcmd, rt/lowstate), registered as "g129"
+    if args_cli.robot_type in ("g129", "h1_2", "g1d", "r1a7d", "r17a", "h2d"):
         from dds.g1_robot_dds import G1RobotDDS
         g1_robot = G1RobotDDS()
         dds_manager.register_object("g129", g1_robot)
@@ -56,6 +56,19 @@ def create_dds_objects(args_cli,env):
         dds_manager.register_object("g1d_waist_pitch", G1DWaistPitchDDS())
         publish_names.append("g1d_waist_pitch")
         subscribe_names.append("g1d_waist_pitch")
+    if args_cli.robot_type == "h2d":
+        # H2-D base + lift (rt/cmd_vel_no_limit, rt/cmd_hispeed -> rt/agv/odom, rt/hispeed_state)
+        from dds.h2d_mobile_dds import H2DMobileDDS
+        from robots.sysid.h2d import H2D_SYSID
+        dds_manager.register_object("h2d_mobile", H2DMobileDDS())
+        dds_manager.set_publish_rate("h2d_mobile", H2D_SYSID.state_rate)
+        publish_names.append("h2d_mobile")
+        subscribe_names.append("h2d_mobile")
+        # waist pitch on its own topics like the real H2-D (rt/waistpitchcmd -> rt/waistpitchstate); same bridge as the G1-D
+        from dds.g1d_waist_pitch_dds import G1DWaistPitchDDS
+        dds_manager.register_object("g1d_waist_pitch", G1DWaistPitchDDS())
+        publish_names.append("g1d_waist_pitch")
+        subscribe_names.append("g1d_waist_pitch")
     if args_cli.robot_type == "r1a7d":
         # R1-A7-D base + lift column (rt/cmd_vel, rt/state_vel, rt/height_state, rt/height_alarm @ 50 Hz)
         from dds.r1a7d_mobile_dds import R1A7DMobileDDS
@@ -84,8 +97,8 @@ def create_dds_objects(args_cli,env):
 def create_dds_objects_replay(args_cli,env):
     publish_names = []
     subscribe_names = []
-    # g129 / h1_2 / g1d / r1a7d / r17a all use the unitree_hg body DDS (rt/lowcmd, rt/lowstate), registered as "g129"
-    if args_cli.robot_type in ("g129", "h1_2", "g1d", "r1a7d", "r17a"):
+    # g129 / h1_2 / g1d / r1a7d / r17a / h2d all use the unitree_hg body DDS (rt/lowcmd, rt/lowstate), registered as "g129"
+    if args_cli.robot_type in ("g129", "h1_2", "g1d", "r1a7d", "r17a", "h2d"):
         from dds.g1_robot_dds import G1RobotDDS
         g1_robot = G1RobotDDS()
         dds_manager.register_object("g129", g1_robot)

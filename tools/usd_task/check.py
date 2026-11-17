@@ -66,9 +66,9 @@ with launch_simulation(cfg, a):
     env.reset()
     T = lambda x: (x.torch if hasattr(x, "torch") else x)  # noqa: E731
     robot = env.scene["robot"]
-    rt = "g1d" if "-G1D-" in a.task_name else "r1a7d" if "-R1A7D-" in a.task_name else "g129"
+    rt = "g1d" if "-G1D-" in a.task_name else "r1a7d" if "-R1A7D-" in a.task_name else "h2d" if "-H2D-" in a.task_name else "g129"
     prov = None
-    if rt in ("g1d", "r1a7d"):  # floating base is held by the action provider
+    if rt in ("g1d", "r1a7d", "h2d"):  # floating base is held by the action provider
         from action_provider.create_action_provider import create_action_provider
 
         a.action_source, a.robot_type, a.task = "dds", rt, a.task_name

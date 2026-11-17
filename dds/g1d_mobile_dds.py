@@ -34,6 +34,12 @@ TOPIC_MOVE_STATE = "rt/slamware_ros_sdk_server_node/odom"
 
 
 class G1DMobileDDS(DDSObject):
+    """G1-D bridge; robots with the same base / lift interface (H2-D) subclass it and override these."""
+
+    ROBOT = "G1-D"
+    MOVE_STATE_TOPIC = TOPIC_MOVE_STATE  # odometry topic
+    SHM_PREFIX = "isaac_g1d_mobile"  # shared memory "<prefix>_state" / "<prefix>_cmd"
+
     def __init__(self, node_name: str = "g1d_mobile"):
         if hasattr(self, "_initialized"):
             return
@@ -47,22 +53,27 @@ class G1DMobileDDS(DDSObject):
         self.height_state_publisher = None
         self.odom_publisher = None
         self.setup_shared_memory(
-            input_shm_name="isaac_g1d_mobile_state",  # state from Isaac Lab -> DDS
+            input_shm_name=f"{self.SHM_PREFIX}_state",  # state from Isaac Lab -> DDS
             input_size=1024,
-            output_shm_name="isaac_g1d_mobile_cmd",  # DDS commands -> Isaac Lab
+            output_shm_name=f"{self.SHM_PREFIX}_cmd",  # DDS commands -> Isaac Lab
             output_size=1024,
         )
         self._initialized = True
-        print(f"[{self.node_name}] G1-D mobile base / lift DDS node initialized")
+        print(f"[{self.node_name}] {self.ROBOT} mobile base / lift DDS node initialized")
+
+    def lift_max_speed(self) -> float:
+        from robots.sysid.g1d import G1D_SYSID
+
+        return G1D_SYSID.lift_max_speed
 
     # ---------------------------------------------------------------- DDS setup
     def setup_publisher(self) -> bool:
         try:
             self.height_state_publisher = ChannelPublisher(TOPIC_HEIGHT_STATE, Point32_)
             self.height_state_publisher.Init()
-            self.odom_publisher = ChannelPublisher(TOPIC_MOVE_STATE, Odometry_)
+            self.odom_publisher = ChannelPublisher(self.MOVE_STATE_TOPIC, Odometry_)
             self.odom_publisher.Init()
-            print(f"[{self.node_name}] state publishers initialized ({TOPIC_HEIGHT_STATE}, {TOPIC_MOVE_STATE})")
+            print(f"[{self.node_name}] state publishers initialized ({TOPIC_HEIGHT_STATE}, {self.MOVE_STATE_TOPIC})")
             return True
         except Exception as e:
             print(f"[{self.node_name}] state publisher initialization failed: {e}")
@@ -113,9 +124,7 @@ class G1DMobileDDS(DDSObject):
             if not data:
                 return
             self.height_state_msg.y = float(data["height"])
-            from robots.sysid.g1d import G1D_SYSID
-
-            self.height_state_msg.z = max(-1.0, min(1.0, float(data["height_speed"]) / G1D_SYSID.lift_max_speed))
+            self.height_state_msg.z = max(-1.0, min(1.0, float(data["height_speed"]) / self.lift_max_speed()))
             if self.height_state_publisher:
                 self.height_state_publisher.Write(self.height_state_msg)
 

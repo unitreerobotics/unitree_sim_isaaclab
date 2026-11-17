@@ -79,6 +79,13 @@ class G1DDDSActionProvider(ActionProvider):
     LIFT_STAGE_MAX = G1D_LIFT_STAGE_MAX
     MOBILE_DDS = "g1d_mobile"  # DDS object with get_mobile_command() / write_mobile_state(); None: base / lift fixed
     LIFT_MAX_TOTAL = None  # column soft limit [m]; None: LIFT_STAGE_MAX * number of stages
+    LIFT_ZERO = 0.0  # sum of the lift joint positions at lift height 0 (H2-D: -0.45, the joint is 0 at its highest position)
+    WAIST_PITCH_SIGN = 1.0  # waist pitch DDS q = sign * joint position
+    WAIST_PITCH_MAX_SPEED = None  # [rad/s] speed of the real waist pitch profile; None: the target is applied at once
+    DEX1_LOWCMD_SLOTS = DEX1_LOWCMD_SLOTS  # Dex1 grippers wired to the body lowcmd (side -> motor); {}: external wiring only
+    # Dex1 range conversions: G1 Dex1 joint range [-0.02 open, 0.024 closed] (rt/dex1/*) / motor q [0 closed, 5.4 open] -> finger
+    FINGER_FROM_G1_DEX1 = staticmethod(g1_dex1_to_g1d_finger)
+    FINGER_FROM_MOTOR = staticmethod(dex1_motor_to_g1d_finger)
     # real-robot response of the base / lift (one module per robot in robots/sysid)
     SYSID = G1D_SYSID
 
@@ -135,7 +142,7 @@ class G1DDDSActionProvider(ActionProvider):
         self._last_episode_step = None
         print(
             f"[{self.name}] DDS initialized: arms + waist + "
-            f"{('Dex3 hands' + (' (rt/dex3)' if self.dex3_dds else ' (no --enable_dex3_dds: held open)')) if self._dex3 else 'Dex2-5 hands (torque, lowcmd 31/32 + 33/34)' if self._dex2_5 else 'dex1 gripper (lowcmd 31/33)'}"
+            f"{('Dex3 hands' + (' (rt/dex3)' if self.dex3_dds else ' (no --enable_dex3_dds: held open)')) if self._dex3 else 'Dex2-5 hands (torque, lowcmd 31/32 + 33/34)' if self._dex2_5 else ('dex1 gripper (lowcmd 31/33)' if self.DEX1_LOWCMD_SLOTS else 'dex1 gripper (external)')}"
             f"{' + rt/dex1' if self.gripper_dds else ''}"
             f"{' + rt/waistpitchcmd' if self.pitch_dds else ''}"
             f"{' + mobile base / lift' if self.mobile_dds else ' (base / lift held: ' + (f'no {self.MOBILE_DDS} DDS object' if self.MOBILE_DDS else 'no mobile DDS interface yet') + ')'}"
@@ -146,7 +153,7 @@ class G1DDDSActionProvider(ActionProvider):
         """(Re)start from the default pose, e.g. after an environment reset."""
         data = self.robot.data
         self._targets = data.default_joint_pos.torch[0].clone().float().to(self._device)
-        self._lift_height = float(sum(self._targets[i] for i in self._lift_ids))
+        self._lift_height = float(sum(self._targets[i] for i in self._lift_ids)) - self.LIFT_ZERO
         root = data.root_link_pose_w.torch[0].clone().to(self._device)  # odom frame origin = pose after reset
         self._home_pos = root[:3].clone()
         self._home_yaw = _yaw_of(root[3:7])
@@ -171,7 +178,7 @@ class G1DDDSActionProvider(ActionProvider):
             h_speed = max(-1.0, min(1.0, float(cmd.get("height_speed", 0.0)))) * max_speed
         h_speed = self._lift_speed.step(h_speed)
         jp = self.robot.data.joint_pos.torch[0]
-        actual = float(sum(jp[i] for i in self._lift_ids))
+        actual = float(sum(jp[i] for i in self._lift_ids)) - self.LIFT_ZERO
         # stall protection: commanded but (almost) not moving for > 0.5 s (e.g. the hands pressed onto the table)
         # -> lock that direction until the opposite direction is commanded (do not keep pushing into the obstacle)
         sign = (h_speed > 0) - (h_speed < 0)
@@ -196,7 +203,7 @@ class G1DDDSActionProvider(ActionProvider):
         top = self.LIFT_MAX_TOTAL if self.LIFT_MAX_TOTAL is not None else self.LIFT_STAGE_MAX * len(self._lift_ids)
         self._lift_height = min(max(target, 0.0), top)
         for i in self._lift_ids:
-            self._targets[i] = self._lift_height / len(self._lift_ids)
+            self._targets[i] = (self._lift_height + self.LIFT_ZERO) / len(self._lift_ids)
 
     def _apply_base(self, cmd, now):
         """Drive the base with the rt/cmd_vel_no_limit twist.
@@ -229,7 +236,7 @@ class G1DDDSActionProvider(ActionProvider):
         """Lift height / speed and base odometry (actual simulated motion, in the odom frame)."""
         data = self.robot.data
         jp, jv = data.joint_pos.torch[0], data.joint_vel.torch[0]
-        height = float(sum(jp[i] for i in self._lift_ids))
+        height = float(sum(jp[i] for i in self._lift_ids)) - self.LIFT_ZERO
         height_speed = float(sum(jv[i] for i in self._lift_ids))
         pose = data.root_link_pose_w.torch[0]
         dx, dy = float(pose[0] - self._home_pos[0]), float(pose[1] - self._home_pos[1])
@@ -272,7 +279,7 @@ class G1DDDSActionProvider(ActionProvider):
                                 if modes[slot] == 1:
                                     self._targets[j] = q[slot]
                     hand_modes, hand_torques = modes, mc.get("torques")
-                    for side, slot in (DEX1_LOWCMD_SLOTS.items() if self._dex1 else []):
+                    for side, slot in (self.DEX1_LOWCMD_SLOTS.items() if self._dex1 else []):
                         if slot < len(positions) and modes[slot] == 1 and kps[slot] > 0.0:
                             internal_grippers[side] = positions[slot]
             if self.pitch_dds:
@@ -281,14 +288,18 @@ class G1DDDSActionProvider(ActionProvider):
                     if not self._pitch_topic_seen:
                         print(f"[{self.name}] waist pitch commanded through rt/waistpitchcmd (lowcmd motor 13 ignored)")
                     self._pitch_topic_seen = True
-                    self._targets[self._pitch_id] = float(cmd["q"])
+                    goal = self.WAIST_PITCH_SIGN * float(cmd["q"])
+                    if self.WAIST_PITCH_MAX_SPEED:  # the real waist pitch follows a speed-limited profile
+                        cur, step = float(self._targets[self._pitch_id]), self.WAIST_PITCH_MAX_SPEED * self._dt
+                        goal = cur + max(-step, min(step, goal - cur))
+                    self._targets[self._pitch_id] = goal
             if self.gripper_dds:
                 cmd = self.gripper_dds.get_gripper_command()
                 if cmd:
                     for side in ("left", "right"):
                         p = cmd.get(f"{side}_gripper_cmd", {}).get("positions", [])
                         if p and side not in internal_grippers:
-                            self._targets[self._fingers[side]] = float(g1_dex1_to_g1d_finger(float(p[0])))
+                            self._targets[self._fingers[side]] = float(self.FINGER_FROM_G1_DEX1(float(p[0])))
             if self.dex3_dds:
                 hand_cmds = self.dex3_dds.get_hand_commands()
                 if hand_cmds:
@@ -298,7 +309,7 @@ class G1DDDSActionProvider(ActionProvider):
                         q = torch.tensor(list(left[:7]) + list(right[:7]), dtype=torch.float32, device=self._device)
                         self._targets[self._hand_ids] = q
             for side, q_motor in internal_grippers.items():
-                self._targets[self._fingers[side]] = dex1_motor_to_g1d_finger(q_motor)
+                self._targets[self._fingers[side]] = self.FINGER_FROM_MOTOR(q_motor)
             if self._torque_hands:
                 self._torque_hands.apply(self._targets, hand_modes, hand_torques)
             # without a mobile DDS object the base is still held in place and the lift at its target

@@ -4,7 +4,7 @@
 #
 #   bash fetch_assets.sh                          # all assets
 #   bash fetch_assets.sh --robot g1d              # only what the tasks of these robots need
-#   bash fetch_assets.sh --robot g129,r1a7d         #   (g129 | h1_2 | g1d | r1a7d | r17a | all; comma list or repeated)
+#   bash fetch_assets.sh --robot g129,r1a7d         #   (g129 | h1_2 | g1d | r1a7d | r17a | h2d | all; comma list or repeated)
 #   bash fetch_assets.sh robots/g1-29dof-dex1-base-fix-usd urdf objects/PackingTable
 #                                                 # only these folders / files (paths below assets/)
 #
@@ -34,6 +34,7 @@ robot_assets() {
         g1d)  echo "urdf/g1_d_description $BLOCK_SCENES" ;;
         r1a7d)  echo "urdf/r1_d_description $BLOCK_SCENES" ;;
         r17a) echo "urdf/r1_7a_description objects/small_warehouse_digital_twin objects/table_with_yellowbox.usd" ;;
+        h2d)  echo "urdf/h2d_description $BLOCK_SCENES" ;;
         *)    return 1 ;;
     esac
 }
@@ -43,14 +44,14 @@ ALL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --robot|-r)
-            [ -n "${2:-}" ] || { echo "Error: --robot needs a value (g129, h1_2, g1d, r1a7d, r17a or all)" >&2; exit 1; }
+            [ -n "${2:-}" ] || { echo "Error: --robot needs a value (g129, h1_2, g1d, r1a7d, r17a, h2d or all)" >&2; exit 1; }
             for r in ${2//,/ }; do
                 if [ "$r" = "all" ]; then
                     ALL=1
                 elif list=$(robot_assets "$r"); then
                     PATHS+=($COMMON_ASSETS $list)
                 else
-                    echo "Error: unknown robot type '$r' (g129, h1_2, g1d, r1a7d, r17a or all)" >&2
+                    echo "Error: unknown robot type '$r' (g129, h1_2, g1d, r1a7d, r17a, h2d or all)" >&2
                     exit 1
                 fi
             done

@@ -29,7 +29,7 @@ parser.add_argument("--action_source", type=str, default="dds",
                    help="Action source")
 
 
-parser.add_argument("--robot_type", type=str, default="g129", choices=["g129", "h1_2", "g1d", "r1a7d", "r17a"], help="robot type (selects the body DDS / action mapping): g129 | h1_2 | g1d | r1a7d | r17a")
+parser.add_argument("--robot_type", type=str, default="g129", choices=["g129", "h1_2", "g1d", "r1a7d", "r17a", "h2d"], help="robot type (selects the body DDS / action mapping): g129 | h1_2 | g1d | r1a7d | r17a | h2d")
 parser.add_argument("--enable_dex1_dds", action="store_true", help="enable gripper DDS")
 parser.add_argument("--enable_dex3_dds", action="store_true", help="enable dexterous hand DDS")
 parser.add_argument("--enable_inspire_dds", action="store_true", help="enable inspire hand DDS")
@@ -342,7 +342,7 @@ def main(env_cfg):
                 print(f"[camera] follow camera not available: {e}")
             view = args_cli.view_camera
             if view == "auto":
-                mobile = args_cli.robot_type in ("g1d", "r1a7d") or "Wholebody" in args_cli.task
+                mobile = args_cli.robot_type in ("g1d", "r1a7d", "h2d") or "Wholebody" in args_cli.task
                 view = "follow" if (mobile and follow_camera is not None) else "world"
             if view == "follow" and follow_camera is not None:
                 _set_viewport_camera(follow_camera.path)
@@ -832,6 +832,12 @@ if __name__ == "__main__":
 # python sim_main.py --device cpu  --task Isaac-PickPlace-RedBlock-R1A7D-Dex2_5-Joint  --robot_type r1a7d
 # python sim_main.py --device cpu  --task Isaac-Stack-RgyBlock-R1A7D-Dex2_5-Joint  --robot_type r1a7d
 # python sim_main.py --device cpu  --task Isaac-Pick-Redblock-Into-Drawer-R1A7D-Dex2_5-Joint  --robot_type r1a7d
+
+# Unitree H2-D (wheeled base + lift + waist pitch + head, Dex1 grippers wired externally; robot from the URDF assets/urdf/h2d_description)
+# python sim_main.py --device cpu  --task Isaac-PickPlace-Cylinder-H2D-Dex1-Joint  --enable_dex1_dds --robot_type h2d
+# python sim_main.py --device cpu  --task Isaac-PickPlace-RedBlock-H2D-Dex1-Joint  --enable_dex1_dds --robot_type h2d
+# python sim_main.py --device cpu  --task Isaac-Stack-RgyBlock-H2D-Dex1-Joint  --enable_dex1_dds --robot_type h2d
+# python sim_main.py --device cpu  --task Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint  --enable_dex1_dds --robot_type h2d
 
 # Unitree R1-7A arm (fixed base; one arm with Dex1 / LinkerHand O6, two arms with Dex2-5; robot from the URDFs in
 # assets/urdf/r1_7a_description). Cylinder / red block: arm on the table top, stacking: arm on a column (default).

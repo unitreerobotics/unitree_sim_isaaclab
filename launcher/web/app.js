@@ -50,7 +50,7 @@ const S = {
   buildJob: null, buildSince: 0, recs: [], analysis: null, agentInfo: null, tools: [],
 };
 const TELEOP = {
-  g129: (ee) => `python tools/g1_keyboard_teleop.py --hand ${ee}`, g1d: () => "python tools/g1d_keyboard_teleop.py",
+  g129: (ee) => `python tools/g1_keyboard_teleop.py --hand ${ee}`, g1d: () => "python tools/g1d_keyboard_teleop.py", h2d: () => "python tools/h2d_keyboard_teleop.py",
   r1a7d: () => "python tools/r1a7d_keyboard_teleop.py", r17a: () => "python tools/r17a_keyboard_teleop.py",
 };
 

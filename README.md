@@ -22,6 +22,7 @@ Supported robots:
 
 | Robot | `--robot_type` | End effectors | Notes |
 |---|---|---|---|
+| H2-D | `h2d` | Dex1 gripper (wired externally) | wheeled base, lift, waist pitch, head |
 | R1-A7-D | `r1a7d` | Dex1 gripper / Dex2-5 | wheeled base, two-stage lift, waist, head |
 | R1-7A | `r17a` | Dex1 gripper / Dex2-5 / LinkerHand O6 (one left arm each) | fixed 7-DOF arm on the table top or on a column |
 | G1-D | `g1d` | Dex1 gripper / Dex3 | wheeled base, lift column, waist |
@@ -37,6 +38,14 @@ Task scenes (columns: tasks, rows: robots; — = not available). Tasks with `Who
     <th align="center">Stack<br/>RGY blocks</th>
     <th align="center">Red block<br/>into drawer</th>
     <th align="center">Move cylinder<br/>(walking)</th>
+  </tr>
+  <tr>
+    <th align="left">H2-D<br/>Dex1</th>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-PickPlace-Cylinder-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-PickPlace-Cylinder-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-PickPlace-RedBlock-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-PickPlace-RedBlock-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-Stack-RgyBlock-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-Stack-RgyBlock-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint"/></td>
+    <td align="center">—</td>
   </tr>
   <tr>
     <th align="left">R1-A7-D<br/>Dex1</th>
@@ -116,6 +125,10 @@ Task names (`--task`) and the matching arguments:
 
 | Task | Robot | `--robot_type` | Hand DDS |
 |---|---|---|---|
+| `Isaac-PickPlace-Cylinder-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-PickPlace-RedBlock-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-Stack-RgyBlock-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
 | `Isaac-PickPlace-Cylinder-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
 | `Isaac-PickPlace-RedBlock-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
 | `Isaac-Stack-RgyBlock-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
@@ -187,7 +200,7 @@ To follow the latest commit of teleimager's `sim` branch instead of the pinned o
 
 ```bash
 cd unitree_sim_isaaclab
-bash auto_setup_env.sh unitree_sim_env --robot g1d   # robot type required: g129 | h1_2 | g1d | r1a7d | all (comma list)
+bash auto_setup_env.sh unitree_sim_env --robot g1d   # robot type required: g129 | h1_2 | g1d | r1a7d | h2d | all (comma list)
                                                      # optional last argument: PyTorch CUDA tag, default cu130
 conda activate unitree_sim_env
 ```
@@ -239,7 +252,7 @@ Re-running only fetches missing or updated files; local files that are not in th
 Upload (token with write access to the `unitreerobotics` organization; only new / modified files are sent, local caches are skipped): `HF_TOKEN=hf_xxx bash upload_assets.sh [scenes/kitchen ...]`.
 
 Robots may be given either as USD or as URDF (`robots/robot_assets.py`): a URDF is converted to USD on first use and cached in `assets/robots/.urdf_cache/`. G1-D and R1-A7-D are loaded from
-`assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf` (G1-D Dex3: `g1_d_dex3_1.urdf` in the same folder) and `assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf` (R1-A7-D Dex2-5: `r1_d_with_dex2_5.urdf` in the same folder). The R1-7A robots are assembled from the single-arm URDFs in `assets/urdf/r1_7a_description` (`robots/r17a_urdf.py`).
+`assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf` (G1-D Dex3: `g1_d_dex3_1.urdf` in the same folder) and `assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf` (R1-A7-D Dex2-5: `r1_d_with_dex2_5.urdf` in the same folder). The H2-D is loaded from `assets/urdf/h2d_description/h2d.urdf`: its joint model (axes, limits, origins) is the hardware-validated H2-D model of the real-robot control stack, so the joint positions of `rt/lowcmd` / `rt/lowstate` are the model's joint positions 1:1 (only the waist pitch differs, see below). The R1-7A robots are assembled from the single-arm URDFs in `assets/urdf/r1_7a_description` (`robots/r17a_urdf.py`).
 
 ### Sim Launcher (web UI, recommended)
 
@@ -252,6 +265,8 @@ One page for the whole workflow (see <a href="launcher/README.md">launcher/READM
 ### 2.5 Teleoperation
 
 ```bash
+# H2-D + Dex1 gripper (wired externally: rt/dex1/*)
+python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-H2D-Dex1-Joint --enable_dex1_dds --robot_type h2d
 # R1-A7-D + Dex1 gripper
 python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-R1A7D-Dex1-Joint --enable_dex1_dds --robot_type r1a7d
 # R1-A7-D + Dex2-5 (the hands are motors of rt/lowcmd: no hand DDS flag)
@@ -276,7 +291,7 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 
 Main arguments:
 - `--task`: task name (see the table above).
-- `--robot_type`: `g129` | `h1_2` | `g1d` | `r1a7d` | `r17a`. Selects the body DDS and the action mapping; it must match the robot of the task.
+- `--robot_type`: `g129` | `h1_2` | `g1d` | `r1a7d` | `r17a` | `h2d`. Selects the body DDS and the action mapping; it must match the robot of the task.
 - `--enable_dex1_dds` / `--enable_dex3_dds` / `--enable_inspire_dds`: enable DDS for the Dex1 gripper / Dex3 hand / Inspire hand (only one at a time).
 - `--enable_linkerhand_dds`: enable DDS for the LinkerHand O6 (`rt/linkerhand/*`, R1-7A O6 tasks).
 - `--enable_wholebody_dds`: enable the locomotion commands (switched on automatically for `Wholebody` tasks).
@@ -296,11 +311,14 @@ DDS topics per robot (domain 1):
 |---|---|---|---|
 | G1 / H1-2 | `rt/lowcmd`, `rt/lowstate` (unitree_hg) | `rt/dex1/{left,right}/*`, `rt/dex3/{left,right}/*`, `rt/inspire/*` | `Wholebody`: `rt/run_command/cmd` (see `send_commands_keyboard.py`, `send_commands_8bit.py`) |
 | G1-D | `rt/lowcmd`, `rt/lowstate` (waist yaw 12, arms 15–28; waist pitch: `rt/waistpitchcmd` → `rt/waistpitchstate`, also lowstate 13/14, lowcmd 13 when enabled) | Dex1: lowcmd/lowstate 31 (left) / 33 (right), or `rt/dex1/{left,right}/*`; Dex3: `rt/dex3/{left,right}/*` | `rt/cmd_vel_no_limit`, `rt/cmd_hispeed` → `rt/hispeed_state`, `rt/slamware_ros_sdk_server_node/odom` |
+| H2-D | `rt/lowcmd`, `rt/lowstate` (arms 15–28, head 29 / 30; the waist pitch is not on them: `rt/waistpitchcmd` → `rt/waistpitchstate`) | Dex1, wired externally: `rt/dex1/{left,right}/*` | `rt/cmd_vel_no_limit`, `rt/cmd_hispeed` → `rt/hispeed_state`, `rt/agv/odom` |
 | R1-A7-D | `rt/lowcmd`, `rt/lowstate` (column 12, waist 13, arms 15–28, head 29/30) | Dex1: lowcmd/lowstate 31 (left) / 33 (right), or `rt/dex1/{left,right}/*`; Dex2-5: lowcmd/lowstate 31 / 32 (left fingers, thumb), 33 / 34 (right fingers, thumb), torque only | `rt/cmd_vel` (normalized) → `rt/state_vel`, `rt/height_state`, `rt/height_alarm` |
 
 G1-D / R1-A7-D use the same DDS layout as the real robots: the Dex1 grippers are lowcmd motors 31 / 33 (or `rt/dex1/*`); the G1-D waist pitch is commanded on `rt/waistpitchcmd`.
 
 Dex2-5 tendon hands (R1-A7-D): two torque-only motors per hand, lowcmd 31 / 32 (left) and 33 / 34 (right); only `tau` is used (±0.3 Nm, positive closes). A grasped object stays in the hand at zero torque until an opening torque is sent. Details: `robots/dex2_5_hand.py`.
+
+H2-D (same interface as the real robot / unirobot `body.h2_d_flagship`): the waist pitch is a `unitree_hg` `MotorCmd_` / `MotorState_` with the sign of the real waist interface (flexion = bending forward is positive, i.e. DDS q = −joint position of `h2d.urdf`; range 0 … 2 rad) and follows the real speed-limited profile (≤ 0.24 rad/s). The lift height of `rt/hispeed_state` / `rt/cmd_hispeed` is 0 … 0.45 m above the lowest position (joint `waist_heave_joint` = height − 0.45). The base / lift response is the one identified on the real G1-D (`robots/sysid/h2d.py`) until the H2-D is measured. The Dex1 grippers use the G1 `rt/dex1/*` messages (q 0 closed … 5.4 open); head pitch is positive up.
 
 R1-7A (one left arm): joints J1–J7 are lowcmd / lowstate motors 0–6; Dex1 and Dex2-5 as the R1-A7-D left hand; the LinkerHand O6 uses `rt/linkerhand/left/cmd` / `state`. Add `-Table-` or `-Column-` before `-Joint` in the task name to choose the mounting.
 
@@ -330,6 +348,7 @@ To try a robot without an XR device, start the simulation (2.5) and then run in 
 ```bash
 python tools/g1_keyboard_teleop.py --hand dex1     # G1: arms + hands (dex1 / dex3 / inspire)
 python tools/g1d_keyboard_teleop.py                # G1-D: base, lift, waist, arms, grippers
+python tools/h2d_keyboard_teleop.py                  # H2-D: base, lift, waist pitch, head, arms, grippers
 python tools/r1a7d_keyboard_teleop.py                # R1-A7-D: base, lift, waist, head, arms, Dex1 grippers / Dex2-5 hands
 python tools/r17a_keyboard_teleop.py                 # R1-7A: arm and Dex1 / Dex2-5 / O6 (detected from the task)
 ```
@@ -357,10 +376,10 @@ The keyboard scripts publish the same DDS topics as xr_teleoperate. The hands ar
 | TAB | switch hand: left / right / both (mirrored) |
 | P | back to the start pose |
 | Z / X, C / V | left / right gripper close / open |
-| W / S, A / D | base forward / back, turn (G1-D, R1-A7-D) |
-| R / F, SPACE | lift up / down, stop base and lift (G1-D, R1-A7-D) |
-| T / G, Y / H | G1-D: waist pitch / yaw; R1-A7-D: head pitch / yaw |
-| Q / E | R1-A7-D: waist yaw |
+| W / S, A / D | base forward / back, turn (G1-D, R1-A7-D, H2-D) |
+| R / F, SPACE | lift up / down, stop base and lift (G1-D, R1-A7-D, H2-D) |
+| T / G, Y / H | G1-D: waist pitch / yaw; R1-A7-D: head pitch / yaw; H2-D: waist pitch (T / G), head up / down (Y / H) |
+| Q / E | R1-A7-D: waist yaw; H2-D: head yaw |
 | ESC | quit |
 
 ### 2.8 Data replay
@@ -394,14 +413,15 @@ Tune and test these parameters carefully before generating data at scale.
 
 ```
 unitree_sim_isaaclab/
-├── action_provider          [action sources: DDS (G1/H1-2, Wholebody, G1-D, R1-A7-D), file replay, policy]
-├── dds                      [DDS communication: robot body, Dex1 / Dex3 / Inspire, G1-D / R1-A7-D base & lift, rewards, reset]
+├── action_provider          [action sources: DDS (G1/H1-2, Wholebody, G1-D, R1-A7-D, H2-D), file replay, policy]
+├── dds                      [DDS communication: robot body, Dex1 / Dex3 / Inspire, G1-D / R1-A7-D / H2-D base & lift, rewards, reset]
 ├── layeredcontrol           [low-level control: applies actions to the environment]
 ├── robots
 │   ├── robot_assets.py      [load robots from USD or URDF (URDF -> USD conversion, link colors, link prim paths)]
 │   ├── unitree.py           [G1 / H1-2 configurations]
 │   ├── unitree_g1d.py       [G1-D configuration]
 │   ├── unitree_r1a7d.py     [R1-A7-D configuration (Dex1 / Dex2-5)]
+│   ├── unitree_h2d.py       [H2-D configuration (Dex1)]
 │   ├── dex2_5_hand.py       [Dex2-5 tendon hand: joints, motor slots, simulated transmission]
 │   ├── unitree_r17a.py      [R1-7A arm robots (Dex1 / Dex2-5 / O6)]
 │   ├── r17a_urdf.py         [assembles the R1-7A robot URDFs, arm poses]
@@ -418,6 +438,7 @@ unitree_sim_isaaclab/
 │   ├── h1-2_tasks           [H1-2 tasks]
 │   ├── g1d_tasks            [G1-D tasks]
 │   ├── r1a7d_tasks          [R1-A7-D tasks]
+│   ├── h2d_tasks            [H2-D tasks]
 │   ├── r17a_tasks           [R1-7A arm tasks]
 │   └── utils
 ├── teleimager               [image server (ZMQ + WebRTC), git submodule, branch sim]

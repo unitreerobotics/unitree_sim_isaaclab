@@ -23,6 +23,7 @@
 
 | 机器人 | `--robot_type` | 末端执行器 | 说明 |
 |---|---|---|---|
+| H2-D | `h2d` | Dex1 夹爪（外置接线） | 轮式底盘、升降、腰部俯仰、头部 |
 | R1-A7-D | `r1a7d` | Dex1 夹爪 / Dex2-5 | 轮式底盘、两级升降、腰部、头部 |
 | R1-7A | `r17a` | Dex1 夹爪 / Dex2-5 / 灵心 O6（均为单左臂） | 固定底座的 7 轴机械臂，装在桌面或立柱上 |
 | G1-D | `g1d` | Dex1 夹爪 / Dex3 | 轮式底盘、升降柱、腰部 |
@@ -38,6 +39,14 @@
     <th align="center">堆叠<br/>红绿黄方块</th>
     <th align="center">红色方块<br/>放入抽屉</th>
     <th align="center">移动圆柱<br/>（行走）</th>
+  </tr>
+  <tr>
+    <th align="left">H2-D<br/>Dex1</th>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-PickPlace-Cylinder-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-PickPlace-Cylinder-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-PickPlace-RedBlock-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-PickPlace-RedBlock-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-Stack-RgyBlock-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-Stack-RgyBlock-H2D-Dex1-Joint"/></td>
+    <td align="center" width="128"><img src="./img/tasks/Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint.jpg" width="128" alt="Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint"/></td>
+    <td align="center">—</td>
   </tr>
   <tr>
     <th align="left">R1-A7-D<br/>Dex1</th>
@@ -117,6 +126,10 @@
 
 | 任务名 | 机器人 | `--robot_type` | 手部 DDS 参数 |
 |---|---|---|---|
+| `Isaac-PickPlace-Cylinder-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-PickPlace-RedBlock-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-Stack-RgyBlock-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
+| `Isaac-Pick-Redblock-Into-Drawer-H2D-Dex1-Joint` | H2-D · Dex1 | `h2d` | `--enable_dex1_dds` |
 | `Isaac-PickPlace-Cylinder-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
 | `Isaac-PickPlace-RedBlock-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
 | `Isaac-Stack-RgyBlock-R1A7D-Dex1-Joint` | R1-A7-D · Dex1 | `r1a7d` | `--enable_dex1_dds` |
@@ -188,7 +201,7 @@ pip install -e "./teleimager[server]"
 
 ```bash
 cd unitree_sim_isaaclab
-bash auto_setup_env.sh unitree_sim_env --robot g1d   # 必须指定机器人：g129 | h1_2 | g1d | r1a7d | all（可逗号分隔多个）
+bash auto_setup_env.sh unitree_sim_env --robot g1d   # 必须指定机器人：g129 | h1_2 | g1d | r1a7d | h2d | all（可逗号分隔多个）
                                                      # 末尾可再加 PyTorch 的 CUDA 版本标签，默认 cu130
 conda activate unitree_sim_env
 ```
@@ -240,7 +253,7 @@ bash fetch_assets.sh robots/g1-29dof-dex1-base-fix-usd urdf   # 只下载指定�
 上传（需要对 `unitreerobotics` 组织有写权限的 token；只传新增/修改的文件，本地缓存不上传）：`HF_TOKEN=hf_xxx bash upload_assets.sh [scenes/kitchen ...]`。
 
 机器人既可以用 USD 也可以用 URDF 描述（`robots/robot_assets.py`）：URDF 会在第一次使用时转换为 USD 并缓存在 `assets/robots/.urdf_cache/`。G1-D 和 R1-A7-D 分别从
-`assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf`（G1-D Dex3 使用同目录下的 `g1_d_dex3_1.urdf`）、`assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf`（R1-A7-D Dex2-5 使用同目录下的 `r1_d_with_dex2_5.urdf`）加载。R1-7A 机械臂由 `assets/urdf/r1_7a_description` 中的单臂 URDF 组合而成（`robots/r17a_urdf.py`）。
+`assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf`（G1-D Dex3 使用同目录下的 `g1_d_dex3_1.urdf`）、`assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf`（R1-A7-D Dex2-5 使用同目录下的 `r1_d_with_dex2_5.urdf`）加载；H2-D 从 `assets/urdf/h2d_description/h2d.urdf` 加载，其关节模型（轴向、限位、原点）采用实机控制栈中经真机验证的 H2-D 模型，因此 `rt/lowcmd` / `rt/lowstate` 的关节角与模型关节角 1:1 对应（仅腰 pitch 不同，见下）。R1-7A 机械臂由 `assets/urdf/r1_7a_description` 中的单臂 URDF 组合而成（`robots/r17a_urdf.py`）。
 
 ### 仿真启动器（网页界面，推荐）
 
@@ -253,6 +266,8 @@ python launcher.py        # 自动打开 http://127.0.0.1:8090
 ### 2.5 遥操作
 
 ```bash
+# H2-D + Dex1 夹爪（外置接线：rt/dex1/*）
+python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-H2D-Dex1-Joint --enable_dex1_dds --robot_type h2d
 # R1-A7-D + Dex1 夹爪
 python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-R1A7D-Dex1-Joint --enable_dex1_dds --robot_type r1a7d
 # R1-A7-D + Dex2-5（手是 rt/lowcmd 里的电机，不需要手部 DDS 参数）
@@ -277,7 +292,7 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 
 主要参数：
 - `--task`：任务名称，见上表。
-- `--robot_type`：`g129` | `h1_2` | `g1d` | `r1a7d` | `r17a`，决定机身 DDS 与动作映射，需与任务中的机器人一致。
+- `--robot_type`：`g129` | `h1_2` | `g1d` | `r1a7d` | `r17a` | `h2d`，决定机身 DDS 与动作映射，需与任务中的机器人一致。
 - `--enable_dex1_dds` / `--enable_dex3_dds` / `--enable_inspire_dds`：分别开启二指夹爪 / 三指灵巧手 / Inspire 手的 DDS（只能选一个）。
 - `--enable_linkerhand_dds`：开启灵心 O6 手的 DDS（`rt/linkerhand/*`，R1-7A O6 任务）。
 - `--enable_wholebody_dds`：开启移动控制指令（`Wholebody` 任务会自动开启）。
@@ -297,11 +312,14 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 |---|---|---|---|
 | G1 / H1-2 | `rt/lowcmd`、`rt/lowstate`（unitree_hg） | `rt/dex1/{left,right}/*`、`rt/dex3/{left,right}/*`、`rt/inspire/*` | `Wholebody`：`rt/run_command/cmd`（见 `send_commands_keyboard.py`、`send_commands_8bit.py`） |
 | G1-D | `rt/lowcmd`、`rt/lowstate`（腰 yaw 12，手臂 15–28；腰 pitch：`rt/waistpitchcmd` → `rt/waistpitchstate`，lowstate 13/14 同时上报，lowcmd 13 启用时也生效） | Dex1：lowcmd/lowstate 31（左）/ 33（右），或 `rt/dex1/{left,right}/*`；Dex3：`rt/dex3/{left,right}/*` | `rt/cmd_vel_no_limit`、`rt/cmd_hispeed` → `rt/hispeed_state`、`rt/slamware_ros_sdk_server_node/odom` |
+| H2-D | `rt/lowcmd`、`rt/lowstate`（手臂 15–28，头 29 / 30；腰 pitch 不在其中：`rt/waistpitchcmd` → `rt/waistpitchstate`） | Dex1，外置接线：`rt/dex1/{left,right}/*` | `rt/cmd_vel_no_limit`、`rt/cmd_hispeed` → `rt/hispeed_state`、`rt/agv/odom` |
 | R1-A7-D | `rt/lowcmd`、`rt/lowstate`（升降柱 12，腰 13，手臂 15–28，头 29/30） | Dex1：lowcmd/lowstate 31（左）/ 33（右），或 `rt/dex1/{left,right}/*`；Dex2-5：lowcmd/lowstate 31 / 32（左手四指、拇指）、33 / 34（右手四指、拇指），纯力矩 | `rt/cmd_vel`（归一化）→ `rt/state_vel`、`rt/height_state`、`rt/height_alarm` |
 
 G1-D / R1-A7-D 的 DDS 布局与真机一致：Dex1 夹爪为 lowcmd 31 / 33 号电机（也可用 `rt/dex1/*`）；G1-D 腰 pitch 用 `rt/waistpitchcmd` 控制。
 
 Dex2-5 腱绳手（R1-A7-D）：每只手两个纯力矩电机，lowcmd 31 / 32（左）、33 / 34（右），只读取 `tau`（±0.3 Nm，正值闭合）。抓住的物体在零力矩时保持握持，发张开力矩才会松开。细节见 `robots/dex2_5_hand.py`。
+
+H2-D（接口与真机 / unirobot 的 `body.h2_d_flagship` 一致）：腰 pitch 为 `unitree_hg` 的 `MotorCmd_` / `MotorState_`，符号与真机腰接口一致（屈曲即前弯为正，即 DDS q = −`h2d.urdf` 关节角；范围 0 … 2 rad），并按真机的限速曲线运动（≤ 0.24 rad/s）。`rt/hispeed_state` / `rt/cmd_hispeed` 的升降高度是相对最低位置的 0 … 0.45 m（关节 `waist_heave_joint` = 高度 − 0.45）。底盘 / 升降响应在 H2-D 实测前沿用 G1-D 真机辨识的参数（`robots/sysid/h2d.py`）。Dex1 夹爪使用 G1 的 `rt/dex1/*` 消息（q 0 闭合 … 5.4 张开）；头 pitch 正值为抬头。
 
 R1-7A（单条左臂）：关节 J1–J7 对应 lowcmd / lowstate 0–6 号；Dex1、Dex2-5 与 R1-A7-D 左手相同；灵心 O6 使用 `rt/linkerhand/left/cmd` / `state`。在任务名的 `-Joint` 前加 `-Table-` 或 `-Column-` 可选择安装方式。
 
@@ -331,6 +349,7 @@ R1-A7-D 速度档：`UNITREE_R1A7D_GEAR=low|mid|high`（默认 `low`）。
 ```bash
 python tools/g1_keyboard_teleop.py --hand dex1     # G1：手臂 + 手（dex1 / dex3 / inspire）
 python tools/g1d_keyboard_teleop.py                # G1-D：底盘、升降柱、腰、手臂、夹爪
+python tools/h2d_keyboard_teleop.py                  # H2-D：底盘、升降、腰俯仰、头、手臂、夹爪
 python tools/r1a7d_keyboard_teleop.py                # R1-A7-D：底盘、升降柱、腰、头、手臂、Dex1 夹爪 / Dex2-5 手
 python tools/r17a_keyboard_teleop.py                 # R1-7A：机械臂和 Dex1 / Dex2-5 / O6（按任务自动识别）
 ```
@@ -358,10 +377,10 @@ python tools/r17a_test.py --device cpu --viz none
 | TAB | 切换手：左 / 右 / 双手（镜像） |
 | P | 回到初始姿态 |
 | Z / X、C / V | 左 / 右夹爪 闭合 / 张开 |
-| W / S、A / D | 底盘 前进 / 后退、转向（G1-D、R1-A7-D） |
-| R / F、空格 | 升降 上 / 下、底盘与升降停止（G1-D、R1-A7-D） |
-| T / G、Y / H | G1-D：腰 俯仰 / 偏航；R1-A7-D：头 俯仰 / 偏航 |
-| Q / E | R1-A7-D：腰 偏航 |
+| W / S、A / D | 底盘 前进 / 后退、转向（G1-D、R1-A7-D、H2-D） |
+| R / F、空格 | 升降 上 / 下、底盘与升降停止（G1-D、R1-A7-D、H2-D） |
+| T / G、Y / H | G1-D：腰 俯仰 / 偏航；R1-A7-D：头 俯仰 / 偏航；H2-D：腰 俯仰（T / G）、头 上 / 下（Y / H） |
+| Q / E | R1-A7-D：腰 偏航；H2-D：头 偏航 |
 | ESC | 退出 |
 
 ### 2.8 数据回放
@@ -395,14 +414,15 @@ python sim_main.py --device cpu --task Isaac-Stack-RgyBlock-G129-Dex1-Joint --en
 
 ```
 unitree_sim_isaaclab/
-├── action_provider          [动作来源：DDS（G1/H1-2、Wholebody、G1-D、R1-A7-D）、文件回放、策略]
-├── dds                      [DDS 通信：机身、Dex1 / Dex3 / Inspire、G1-D / R1-A7-D 底盘与升降、奖励、重置]
+├── action_provider          [动作来源：DDS（G1/H1-2、Wholebody、G1-D、R1-A7-D、H2-D）、文件回放、策略]
+├── dds                      [DDS 通信：机身、Dex1 / Dex3 / Inspire、G1-D / R1-A7-D / H2-D 底盘与升降、奖励、重置]
 ├── layeredcontrol           [底层控制：把动作设置到仿真环境中]
 ├── robots
 │   ├── robot_assets.py      [从 USD 或 URDF 加载机器人（URDF 转 USD、连杆颜色、连杆 prim 路径）]
 │   ├── unitree.py           [G1 / H1-2 配置]
 │   ├── unitree_g1d.py       [G1-D 配置]
 │   ├── unitree_r1a7d.py     [R1-A7-D 配置（Dex1 / Dex2-5）]
+│   ├── unitree_h2d.py       [H2-D 配置（Dex1）]
 │   ├── dex2_5_hand.py       [Dex2-5 腱绳手：关节、电机槽位、仿真传动模型]
 │   ├── unitree_r17a.py      [R1-7A 机械臂机器人（Dex1 / Dex2-5 / O6）]
 │   ├── r17a_urdf.py         [组合 R1-7A 机器人 URDF、手臂默认姿态]
@@ -419,6 +439,7 @@ unitree_sim_isaaclab/
 │   ├── h1-2_tasks           [H1-2 任务]
 │   ├── g1d_tasks            [G1-D 任务]
 │   ├── r1a7d_tasks          [R1-A7-D 任务]
+│   ├── h2d_tasks            [H2-D 任务]
 │   ├── r17a_tasks           [R1-7A 机械臂任务]
 │   └── utils
 ├── teleimager               [图像服务（ZMQ + WebRTC），git 子模块，sim 分支]

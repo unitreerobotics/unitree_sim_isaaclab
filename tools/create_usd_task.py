@@ -4,7 +4,7 @@
 """Assemble an arbitrary USD scene and the Unitree robots into simulation tasks (one task per robot).
 
     python tools/create_usd_task.py --usd ~/scenes/kitchen/scene.usda [--name Kitchen] \\
-        [--robots r1a7d-dex1,g1d-dex1] [--robot-pose 6.3,-2.0,0] [--check]
+        [--robots r1a7d-dex1,g1d-dex1,h2d-dex1] [--robot-pose 6.3,-2.0,0] [--check]
 
 then run e.g.
 
@@ -57,6 +57,8 @@ PROFILES = {
                      ref="tasks.g1d_tasks.pick_place_cylinder_g1d_dex3.pickplace_cylinder_g1d_dex3_joint_env_cfg:PickPlaceG1DDEX3JointEnvCfg"),
     "r1a7d-dex1": dict(suffix="R1A7D-Dex1", robot_type="r1a7d", hand="--enable_dex1_dds", kind="r1a7d",
                      ref="tasks.r1a7d_tasks.pick_place_cylinder_r1a7d_dex1.pickplace_cylinder_r1a7d_dex1_joint_env_cfg:PickPlaceR1A7DDEX1JointEnvCfg"),
+    "h2d-dex1": dict(suffix="H2D-Dex1", robot_type="h2d", hand="--enable_dex1_dds", kind="h2d",
+                     ref="tasks.h2d_tasks.pick_place_cylinder_h2d_dex1.pickplace_cylinder_h2d_dex1_joint_env_cfg:PickPlaceH2DDEX1JointEnvCfg"),
     # Dex2-5: the hands are torque motors 31..34 of rt/lowcmd, no hand DDS flag
     "r1a7d-dex2_5": dict(suffix="R1A7D-Dex2_5", robot_type="r1a7d", hand="", kind="r1a7d",
                        ref="tasks.r1a7d_tasks.pick_place_cylinder_r1a7d_dex2_5.pickplace_cylinder_r1a7d_dex2_5_joint_env_cfg:PickPlaceR1A7DDEX25JointEnvCfg"),
@@ -68,6 +70,8 @@ KIND = {
                note="fixed base (pelvis held at this height); z 0.76 puts the feet on the floor"),
     "g1d": dict(root_z=0.1114, base=((-0.35, 0.35), (-0.30, 0.30)), joints={"LZ_mt_Joint": 0.0, "LZ_it_Joint": 0.0},
                 note="z 0.1114 puts the wheels on the floor; lift: LZ_mt_Joint / LZ_it_Joint 0 .. 0.21 m each"),
+    "h2d": dict(root_z=0.0861, base=((-0.35, 0.32), (-0.30, 0.30)), joints={"waist_heave_joint": -0.30},
+                note="z 0.0861 puts the chassis on the floor; lift: waist_heave_joint -0.45 (lowest) .. 0 m (height = joint + 0.45)"),
     "r1a7d": dict(root_z=0.155, base=((-0.35, 0.35), (-0.30, 0.30)), joints={"lift_stage1_joint": 0.27, "lift_stage2_joint": 0.27},
                 note="z 0.155 puts the wheels on the floor; lift: lift_stage1/2_joint 0 .. 0.425 m each"),
 }

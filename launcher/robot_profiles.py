@@ -77,6 +77,26 @@ ROBOTS = {
             "sysid_module": "g1d", "sysid_name": "G1D_SYSID",
         },
     },
+    "h2d": {
+        "label": "H2-D",
+        "task_tag": "H2D",
+        "desc": "轮式底盘 + 升降 + 腰部俯仰 + 头部 + 双臂",
+        "end_effectors": ["dex1"],
+        "mobile": True,
+        # rt/lowcmd / rt/lowstate: arms 15..28, head 29 / 30. The waist pitch is not on them but on rt/waistpitchcmd /
+        # rt/waistpitchstate (logical slot 14); the Dex1 grippers are wired externally (rt/dex1/*)
+        "motors": {14: "waist_pitch(logical)", **_arms(15, 22), 29: "head_pitch", 30: "head_yaw"},
+        "base": {
+            # same interface as the G1-D, odometry on rt/agv/odom
+            "cmd_topic": "rt/cmd_vel_no_limit", "cmd_type": "Twist_",
+            "cmd_lin": ("linear", "x", 1.0), "cmd_ang": ("angular", "z", 1.0),
+            "state_topic": "rt/agv/odom", "state_type": "Odometry_",
+            "lift_cmd_topic": "rt/cmd_hispeed", "lift_cmd_type": "Point32_", "lift_cmd": ("z", 1.0),
+            "lift_state_topic": "rt/hispeed_state", "lift_state_type": "Point32_", "lift_height": ("y", 1.0),
+            "normalized": False,
+            "sysid_module": "h2d", "sysid_name": "H2D_SYSID",
+        },
+    },
     "r1a7d": {
         "label": "R1-A7-D",
         "task_tag": "R1A7D",
@@ -159,7 +179,7 @@ def robot_topics(robot: str, ee: str | None) -> list:
             if t not in seen:
                 seen.add(t)
                 out.append((t, ty, k))
-    if robot == "g1d":
+    if robot in ("g1d", "h2d"):
         out += [("rt/waistpitchcmd", "HgMotorCmd_", "cmd"), ("rt/waistpitchstate", "HgMotorState_", "state")]
     if ee:
         out += hand_topics(ee)

@@ -67,7 +67,7 @@ class AgentTools:
     # ------------------------------------------------------------------ tool definitions
     def _define(self):
         T = self._tool
-        T("list_tasks", "List simulation tasks, optionally filtered by robot (g129, h1_2, g1d, r1a7d, r17a), "
+        T("list_tasks", "List simulation tasks, optionally filtered by robot (g129, h1_2, g1d, r1a7d, r17a, h2d), "
           "end effector (dex1, dex3, inspire, dex2_5, o6) or a text query.",
           {"robot": {"type": "string"}, "end_effector": {"type": "string"}, "query": {"type": "string"}},
           self.list_tasks)
@@ -136,7 +136,7 @@ class AgentTools:
         T("analyze_recording", "Analyze a recording: base response fit (delay, gain, accel, decel) and joint "
           "errors real vs sim.", {"id": {"type": "string"}}, self.analyze_recording, required=["id"])
         T("create_task_from_usd", "Create simulation tasks from a scene USD and robots (keys like g1d-dex1, "
-          "r1a7d-dex2_5). pose: {x, y, yaw} (deg) or omit for automatic placement. Returns a job id.",
+          "r1a7d-dex2_5, h2d-dex1). pose: {x, y, yaw} (deg) or omit for automatic placement. Returns a job id.",
           {"usd": {"type": "string"}, "robots": {"type": "array", "items": {"type": "string"}},
            "name": {"type": "string"}, "pose": {"type": "object"}, "check": {"type": "boolean", "default": False}},
           self.create_task_from_usd, required=["usd", "robots"])

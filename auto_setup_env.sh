@@ -3,7 +3,7 @@
 #   Isaac Sim 6.2.0 + Isaac Lab 3.0.0 (Python 3.12, PyTorch 2.11 / CUDA 13.0)
 #
 # Usage:   bash auto_setup_env.sh <env_name> --robot <types> [cuda_tag]
-#   --robot / -r : g129 | h1_2 | g1d | r1a7d | r17a | all (comma list or repeated); only the assets of these robots
+#   --robot / -r : g129 | h1_2 | g1d | r1a7d | r17a | h2d | all (comma list or repeated); only the assets of these robots
 #                  are downloaded (more can be added later with: bash fetch_assets.sh --robot <type>)
 # Example: bash auto_setup_env.sh unitree_sim_env --robot g1d          # default cuda_tag: cu130
 #          bash auto_setup_env.sh unitree_sim_env --robot g129,r1a7d cu128
@@ -34,7 +34,7 @@ fi
 
 # 1. Check arguments
 usage() {
-    echo "Usage: bash auto_setup_env.sh <env_name> --robot <g129|h1_2|g1d|r1a7d|r17a|all>[,...] [cuda_tag (default: $DEFAULT_CUDA)]"
+    echo "Usage: bash auto_setup_env.sh <env_name> --robot <g129|h1_2|g1d|r1a7d|r17a|h2d|all>[,...] [cuda_tag (default: $DEFAULT_CUDA)]"
     echo "Example: bash auto_setup_env.sh unitree_sim_env --robot g1d"
     echo "Installs Isaac Sim 6.2.0 + Isaac Lab 3.0.0 (Python $PYTHON_VER) and the assets of the given robots."
     exit 1
@@ -60,13 +60,13 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$ENV_NAME" ] || usage
 if [ -z "$ROBOTS" ]; then
-    echo "Error: please choose the robot type(s) with --robot (g129, h1_2, g1d, r1a7d, r17a or all)."
+    echo "Error: please choose the robot type(s) with --robot (g129, h1_2, g1d, r1a7d, r17a, h2d or all)."
     usage
 fi
 for r in ${ROBOTS//,/ }; do
     case "$r" in
-        g129|h1_2|g1d|r1a7d|r17a|all) ;;
-        *) echo "Error: unknown robot type '$r' (g129, h1_2, g1d, r1a7d, r17a or all)"; exit 1 ;;
+        g129|h1_2|g1d|r1a7d|r17a|h2d|all) ;;
+        *) echo "Error: unknown robot type '$r' (g129, h1_2, g1d, r1a7d, r17a, h2d or all)"; exit 1 ;;
     esac
 done
 CUDA_VER=${CUDA_VER:-$DEFAULT_CUDA}
@@ -238,8 +238,9 @@ for r in ${ROBOTS//,/ }; do
         h1_2) echo "  python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-H12-27dof-Inspire-Joint --enable_inspire_dds --robot_type h1_2" ;;
         g1d)  echo "  python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-G1D-Dex1-Joint --enable_dex1_dds --robot_type g1d" ;;
         r1a7d)  echo "  python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-R1A7D-Dex1-Joint --enable_dex1_dds --robot_type r1a7d" ;;
+        h2d)  echo "  python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-H2D-Dex1-Joint --enable_dex1_dds --robot_type h2d" ;;
         r17a) echo "  python sim_main.py --device cpu --task Isaac-PickPlace-RedBlock-R17A-Dex1-Joint --enable_dex1_dds --robot_type r17a" ;;
     esac
 done
-echo "Assets of other robots: bash fetch_assets.sh --robot <g129|h1_2|g1d|r1a7d|r17a>"
+echo "Assets of other robots: bash fetch_assets.sh --robot <g129|h1_2|g1d|r1a7d|r17a|h2d>"
 echo "=================================================="
