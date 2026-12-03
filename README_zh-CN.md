@@ -182,7 +182,7 @@ DDS 放在独立子进程里，是因为 CycloneDDS 的域在同一进程内不�
 | 文档 | 内容 |
 |---|---|
 | [命令行、DDS 与数据](doc/command_line_zh.md) | `sim_main.py` 命令与参数、各机器人的 DDS 话题、相机与图像服务端口、键盘测试脚本、数据回放与数据生成 |
-| [相机内外参（标定文件）](doc/camera_calibration_zh.md) | 用 uni_calib 标定真机相机，标定文件的格式、指定方式、各机器人使用哪些项、缺失时的回退 |
+| [相机内外参（标定文件）](doc/camera_calibration_zh.md) | 用 [uni_calib](https://github.com/unitreerobotics/uni_calib)标定工具标定真机相机，标定文件的格式、指定方式、各机器人使用哪些项、缺失时的回退 |
 | [任务开发](doc/task_development_zh.md) | 代码结构、手动添加并注册新任务的步骤 |
 | [Isaac Sim 6.2 / Isaac Lab 3.0 安装](doc/isaacsim6.2_install_zh.md) | 手动安装步骤 |
 

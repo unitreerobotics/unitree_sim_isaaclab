@@ -181,7 +181,7 @@ The Sim Launcher covers the everyday work. For running `sim_main.py` directly an
 | Guide | Content |
 |---|---|
 | [Command line, DDS and data](doc/command_line.md) | `sim_main.py` commands and arguments, DDS topics of each robot, cameras and image server ports, keyboard test scripts, data replay and data generation |
-| [Camera intrinsics and extrinsics](doc/camera_calibration.md) | Calibrating the real robot's cameras with uni_calib; format of the calibration file, how to choose it, which entries each robot uses, fallbacks |
+| [Camera intrinsics and extrinsics](doc/camera_calibration.md) | Calibrating the real robot's cameras with [uni_calib](https://github.com/unitreerobotics/uni_calib); format of the calibration file, how to choose it, which entries each robot uses, fallbacks |
 | [Task development](doc/task_development.md) | Code structure, steps to add and register a new task by hand |
 | [Isaac Sim 6.2 / Isaac Lab 3.0 installation](doc/isaacsim6.2_install.md) | Manual installation steps |
 
