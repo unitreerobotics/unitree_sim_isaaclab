@@ -190,6 +190,7 @@ The Sim Launcher covers the everyday work. For running `sim_main.py` directly an
 - ⬜ Continue adding new task scenes
 - ⬜ Continue code optimization
 
+
 ## 🙏 Acknowledgement
 
 This code builds upon following open-source code-bases. Please visit the URLs to see the respective LICENSES:
