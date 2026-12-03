@@ -125,3 +125,11 @@ assets
 
 ${data}
 *.etli
+.cache
+.cache/*
+.agents
+.agents/*
+.claude
+.claude/*
+AGENTS.md
+CLAUDE.md

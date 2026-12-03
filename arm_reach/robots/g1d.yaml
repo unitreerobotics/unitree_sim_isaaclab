@@ -1,0 +1,191 @@
+# G1-D right arm. Generated 2026-11-12 from the former hard-coded constants of g1d_scene_core/arm_geometry.py
+# (tests/test_robot_spec.py checks it reproduces them exactly). Spheres / boxes were fitted by hand.
+name: g1d
+urdf: ../../assets/urdf/g1_d_description/g1_d_with_dex1_1.urdf  # this repository (kinematics == the training URDF)
+urdf_env: G1D_URDF_PATH
+frame_link: torso_link
+flange_link: right_wrist_yaw_link
+ee_base_link: right_dex1_base_link
+tcp_offset: [0.105, 0.0, 0.0]
+arm_joints: [right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint,
+  right_wrist_pitch_joint, right_wrist_yaw_joint]
+base:
+  lift_joints: [LZ_mt_Joint, LZ_it_Joint]
+  waist_pitch_joint: Yaw_Joint
+  waist_yaw_joint: torso_Joint
+gripper:
+  joints: [right_dex1_finger_joint_1, right_dex1_finger_joint_2]
+  open: 0.041
+posture_links: {shoulder: right_shoulder_pitch_link, elbow: right_elbow_link}
+spheres:
+- link: right_shoulder_roll_link
+  center: [-0.004, -0.006, -0.05]
+  radius: 0.04
+  self_check: none
+- link: right_shoulder_yaw_link
+  center: [0.008, 0.0, -0.025]
+  radius: 0.05
+  self_check: no_chest
+- link: right_shoulder_yaw_link
+  center: [0.008, 0.0, -0.08]
+  radius: 0.05
+  self_check: all
+- link: right_elbow_link
+  center: [0.0, 0.0, -0.01]
+  radius: 0.05
+  self_check: all
+- link: right_elbow_link
+  center: [0.05, 0.0, 0.0]
+  radius: 0.044
+  self_check: all
+- link: right_elbow_link
+  center: [0.09, 0.0, 0.0]
+  radius: 0.042
+  self_check: all
+- link: right_wrist_roll_link
+  center: [0.03, 0.0, 0.0]
+  radius: 0.042
+  self_check: all
+- link: right_wrist_pitch_link
+  center: [0.03, 0.0, 0.0]
+  radius: 0.041
+  self_check: all
+- link: right_wrist_yaw_link
+  center: [0.015, 0.0, 0.0]
+  radius: 0.0391
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.025, 0.0, 0.0]
+  radius: 0.0402
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.06, 0.0, 0.0]
+  radius: 0.036
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [-0.004, -0.025, -0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [-0.004, 0.02, -0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [-0.004, 0.025, 0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [-0.004, -0.02, 0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.017, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.042, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.067, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.017, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.042, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.067, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_shoulder_yaw_link
+  center: [-0.0024, -0.0005, 0.0177]
+  radius: 0.0395
+  self_check: no_torso
+- link: right_shoulder_yaw_link
+  center: [0.0324, 0.0381, -0.0737]
+  radius: 0.0273
+  self_check: no_chest
+- link: right_elbow_link
+  center: [0.0529, -0.0052, -0.0346]
+  radius: 0.0359
+  self_check: all
+- link: right_wrist_pitch_link
+  center: [0.0645, -0.0, -0.001]
+  radius: 0.0359
+  self_check: all
+- link: right_dex1_camera_link
+  center: [-0.0144, -0.0056, 0.0]
+  radius: 0.0305
+  self_check: all
+body_boxes:
+- name: torso
+  link: torso_link
+  center: [0.0085, 0.0, 0.145]
+  size: [0.15, 0.18, 0.31]
+- name: head
+  link: head_link
+  center: [0.004, 0.0, 0.428]
+  size: [0.14, 0.156, 0.206]
+- name: waist_yaw
+  link: Yaw_Link
+  center: [0.0, 0.0, 0.037]
+  size: [0.088, 0.112, 0.162]
+- name: waist_pitch
+  link: Pitching_Link
+  center: [0.025, 0.0, 0.045]
+  size: [0.16, 0.111, 0.141]
+- name: lift
+  link: LZ_ot_Link
+  center: [0.0, 0.0, -0.221]
+  size: [0.158, 0.158, 0.442]
+- name: agv
+  link: AGV_link
+  # 2026-11-19 (MuJoCo mesh check): down to the wheel / caster bottoms (z -0.116); was z -0.078 .. 0.086
+  center: [0.0085, 0.0, -0.015]
+  size: [0.547, 0.524, 0.202]
+- name: lidar
+  link: AGV_link
+  # the lidar on the front of the base sticks 2.8 cm out of the base box (AGV frame x 0.145..0.229, z ..0.114)
+  center: [0.187, -0.0165, 0.0925]
+  size: [0.09, 0.09, 0.048]
+- name: chest
+  link: torso_link
+  # 2026-11-19: upper chest incl. the logo cover. The upper shoulder spheres are not checked against "torso" (they
+  # touch it at the hanging posture), so the upper arm swinging across the chest was invisible to the sphere model
+  # (MuJoCo: logo cover vs shoulder-yaw link meshes up to 3 cm deep, at the back top corners of the cover too).
+  # Only the top shoulder-yaw sphere (r 0.0395, self_check no_torso) is checked against this box (the r 0.05 one
+  # over-covers there: checking it too rejected 27 % of collision-free configurations); it covers the logo cover (x -0.069..0.081, |y| 0.075, z 0.203..0.232).
+  center: [0.008, 0.0, 0.1775]
+  size: [0.154, 0.15, 0.115]
+- name: l_upper_arm
+  link: left_shoulder_yaw_link
+  center: [0.0075, 0.0, -0.041]
+  size: [0.081, 0.074, 0.146]
+- name: l_forearm
+  link: left_elbow_link
+  center: [0.035, 0.0, -0.0075]
+  size: [0.13, 0.066, 0.075]
+- name: l_wrist
+  link: left_wrist_pitch_link
+  center: [0.023, 0.0, 0.0]
+  size: [0.104, 0.056, 0.056]
+- name: l_gripper
+  link: left_dex1_base_link
+  center: [0.075, 0.0, 0.0]
+  size: [0.15, 0.15, 0.065]
+task: {}
+sim: {source: g1d_sim_project}
+dds:
+  arm_slots: [22, 23, 24, 25, 26, 27, 28]
+  waist_yaw_slot: 12
+  waist_pitch_slot: 14
+  waist_pitch_topic: rt/waistpitchstate
+  lift_topic: rt/hispeed_state
+  gripper_slot: 33
+  kp: [80, 80, 80, 80, 40, 40, 40]
+  kd: [3, 3, 3, 3, 1.5, 1.5, 1.5]

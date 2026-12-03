@@ -28,7 +28,7 @@ import torch
 from robots.unitree_r1a7d import R1A7D_COLUMN_RADIUS, R1A7D_HEAD_PITCH_JOINT, R1A7D_HEAD_YAW_JOINT, R1A7D_LIFT_JOINTS, R1A7D_WAIST_YAW_JOINT
 from tasks.common_observations.joint_index import JointGather
 from tasks.common_observations.g1_29dof_state import _get_g1_robot_dds_instance, get_robot_imu_data
-from tasks.common_observations.g1d_state import ARM_JOINTS, _dds_due, _gather_states, dds_lowstate_arrays
+from tasks.common_observations.g1d_state import ARM_JOINTS, _dds_due, _gather_states, dds_lowstate_arrays, sim_tick_ms
 from tasks.common_observations.g1d_state import get_robot_g1d_dex1_joint_states as get_robot_r1a7d_dex1_joint_states  # noqa: F401
 from tasks.common_observations.dex2_5_state import get_robot_dex2_5_joint_states as get_robot_r1a7d_dex2_5_joint_states  # noqa: F401
 
@@ -58,7 +58,7 @@ def get_robot_r1a7d_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool =
             if dds:
                 imu = get_robot_imu_data(env)
                 p, v, t = dds_lowstate_arrays(env, pos, vel, torque)  # + Dex1 grippers (31 / 33) or Dex2-5 hands (31..34)
-                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy())
+                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy(), tick=sim_tick_ms(env))
         except Exception as e:
             print(f"[r1a7d_state] Error writing robot state to DDS: {e}")
     return torch.cat([pos, vel, torque], dim=1)

@@ -17,6 +17,7 @@ from typing import Optional
 
 from launcher.config import RECORDINGS_DIR, REAL_DOMAIN, REPO, SIM_DOMAIN, load_settings
 from launcher.errors import ApiError
+from launcher import robot_profiles as P
 
 WORKER = os.path.join(REPO, "launcher", "dds_worker.py")
 
@@ -34,12 +35,15 @@ class DdsLink:
         self._pending = {}
         self._lock = threading.Lock()
         self.current_recording: Optional[dict] = None
+        self.last_reach_end: Optional[dict] = None  # {"reason", "time"} of the last move_ee session that ended
 
     # ------------------------------------------------------------------ process
-    def connect(self, robot: str, end_effector: str = "", real_iface: str = "", gear: str = "low",
-                sim: bool = True) -> dict:
-        """(Re)start the worker for a robot; real_iface empty = simulator only."""
-        cfg = {"robot": robot, "end_effector": end_effector or "", "real_iface": real_iface or "", "gear": gear}
+    def connect(self, robot: str, end_effector: str = "", real_iface: str = "", gear: str = P.DEFAULT_GEAR,
+                sim: bool = True, sim_iface: str = "") -> dict:
+        """(Re)start the worker for a robot; real_iface empty = simulator only. sim_iface: the simulator's DDS
+        interface ("" = chosen by the DDS library, as the simulator does by default)."""
+        cfg = {"robot": robot, "end_effector": end_effector or "", "real_iface": real_iface or "", "gear": gear,
+               "sim_iface": sim_iface or ""}
         if self.proc and self.proc.poll() is None and cfg == self.config:
             return self.status()
         self.disconnect()
@@ -47,6 +51,9 @@ class DdsLink:
                 "--gear", gear, "--sim-domain", str(SIM_DOMAIN), "--real-domain", str(REAL_DOMAIN)]
         if real_iface:
             argv += ["--real-iface", real_iface]
+        if sim_iface:
+            argv += ["--sim-iface", sim_iface]
+        self.last_reach_end = None
         self.config, self.ready, self.fatal, self.snapshot = cfg, False, None, None
         self.proc = subprocess.Popen(argv, cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
@@ -119,6 +126,8 @@ class DdsLink:
             self._event({"event": "error", "msg": msg.get("msg")})
             return
         ev = msg.get("event")
+        if ev == "reach_session_end":
+            self.last_reach_end = {"reason": msg.get("reason"), "time": time.time()}
         if ev == "record_stopped" and msg.get("purpose", "record") == "record":
             self._finish_recording(msg)
         elif ev == "replay_done":
@@ -134,6 +143,20 @@ class DdsLink:
 
     def events_since(self, since: int) -> list:
         return [{"seq": s, **e} for s, e in list(self.events) if s > since]
+
+    def last_seq(self) -> int:
+        return self.events[-1][0] if self.events else 0
+
+    def wait_event(self, names, since: int, timeout: float) -> Optional[dict]:
+        """The first event after ``since`` whose name is in ``names`` (None: timeout / worker gone). The worker's
+        activities end with "<activity>_done"; the 5 Hz snapshot is too coarse (and too late) to wait on."""
+        t0 = time.time()
+        while time.time() - t0 < timeout and self.connected:
+            for e in self.events_since(since):
+                if e.get("event") in names:
+                    return e
+            time.sleep(0.05)
+        return None
 
     # ------------------------------------------------------------------ commands
     def call(self, cmd: str, timeout: float = 5.0, **kw) -> dict:
@@ -237,6 +260,7 @@ def list_recordings() -> list:
         meta["has_real"] = any(f.startswith("real__") for f in files)
         meta["has_sim"] = any(f.startswith("sim__") for f in files)
         meta["has_analysis"] = os.path.isfile(os.path.join(d, "analysis.json"))
+        meta["has_arm"] = os.path.isfile(os.path.join(d, "arm_excite.json"))  # an arm excitation that ran
         out.append(meta)
     return out
 

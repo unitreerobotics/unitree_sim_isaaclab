@@ -57,9 +57,18 @@ class DDSManager:
             return True
         
         try:
-            ChannelFactoryInitialize(1)
+            # UNITREE_SIM_DDS_IFACE: network interface of the simulator's DDS (domain 1), e.g. "lo" to keep it on
+            # this machine (launcher option "dds_iface"). Unset: the SDK picks one (often the wired / Wi-Fi NIC, so
+            # other machines reach the simulator - and so a pulled cable or a changed address cuts the control).
+            import os
+
+            iface = (os.environ.get("UNITREE_SIM_DDS_IFACE") or "").strip()
+            if iface:
+                ChannelFactoryInitialize(1, iface)
+            else:
+                ChannelFactoryInitialize(1)
             self.dds_initialized = True
-            print("[DDSManager] DDS system initialized")
+            print(f"[DDSManager] DDS system initialized (domain 1, interface {iface or 'chosen by the SDK'})")
             return True
         except Exception as e:
             print(f"[DDSManager] DDS system initialization failed: {e}")

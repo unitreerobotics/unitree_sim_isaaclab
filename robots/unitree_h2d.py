@@ -14,7 +14,9 @@ Joints (lowcmd / lowstate motor index):
                              (unitree_hg MotorCmd_ / MotorState_), with the sign of the real move_service: flexion
                              (bending forward) positive, i.e. DDS q = -joint position. Logical lowcmd slot 14.
     <side>_{shoulder_*,elbow,wrist_*}_joint : 7-dof arms, motors 15..28
-    head_pitch_joint, head_yaw_joint        : head, motors 29 / 30
+    head_pitch_joint, head_yaw_joint        : head, motors 29 / 30. head_pitch_joint has axis +Y here (positive = head
+                                              down, like the real motor 29 reading: verified by the uni_calib eye-to-hand
+                                              calibration); unirobot's URDF has -Y with the same limits
     <side>_dex1_finger_joint_1/2            : Dex1-1 fingers, prismatic, -0.02 (closed) .. 0.0245 (open) m; wired
                                               externally (rt/dex1/{left,right}/cmd / state)
 
@@ -72,7 +74,11 @@ def _h2d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
             fix_base=False,  # floating base, held / moved by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                disable_gravity=False,
+                # no physical gravity on the robot: its base is carried kinematically (velocity written every control
+                # step), which cancels gravity on the joints only partly (the wheels / casters touch the floor now and
+                # then); the action provider applies the arm / waist gravity load exactly instead
+                # (action_provider/arm_gravity.py), so the arm joints feel the URDF model's gravity
+                disable_gravity=True,
                 retain_accelerations=True,
                 linear_damping=0.0,
                 angular_damping=0.0,

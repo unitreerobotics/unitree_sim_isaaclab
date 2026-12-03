@@ -58,6 +58,7 @@ from unitree_sdk2py.utils.crc import CRC
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from arm_ik import CartesianArms  # noqa: E402
+from teleop_sync import RESYNC_MSG, SimWatch  # noqa: E402
 
 # ----------------------------------------------------------------------------- robot constants
 WAIST_YAW, WAIST_PITCH = 12, 13
@@ -203,6 +204,7 @@ class G1DKeyboardTeleop:
             p.Init()
 
         self.lowstate = None
+        self.sim = SimWatch()
         self.height = None
         self.odom = None
         self.grip_state = {"left": None, "right": None}
@@ -219,6 +221,7 @@ class G1DKeyboardTeleop:
         self.mode_machine = 0
 
     def _on_lowstate(self, msg):
+        self.sim.on_state(msg)  # simulator (re)start detection (tools/teleop_sync.py)
         self.lowstate = msg
         self.mode_machine = msg.mode_machine
 
@@ -231,7 +234,11 @@ class G1DKeyboardTeleop:
             print("no rt/lowstate received - is sim_main.py running with --robot_type g1d? Starting from zero targets.")
             self.arms = CartesianArms(self.q[15:29], TCP_OFFSET)
             return
-        # start from the current pose so nothing jumps
+        self.sync_from_state()
+        print("connected.")
+
+    def sync_from_state(self):
+        """Targets = the simulator's current pose (start, and after a simulator restart) so nothing jumps."""
         for i in [WAIST_YAW, WAIST_PITCH] + list(range(15, 29)):
             self.q[i] = float(self.lowstate.motor_state[i].q)
         for s in ("left", "right"):
@@ -240,10 +247,12 @@ class G1DKeyboardTeleop:
                 self.grip[s] = clamp(float(st.states[0].q), *GRIPPER_RANGE)
         self.arms = CartesianArms(self.q[15:29], TCP_OFFSET)
         self.waist_start = (self.q[WAIST_YAW], self.q[WAIST_PITCH])
-        print("connected.")
+        self.sim.synced()
 
     # ------------------------------------------------------------------ publishing
     def publish(self, v, w, lift):
+        if not self.sim.ready():
+            return  # no simulator (or a new one not synced yet): command nothing
         msg = unitree_hg_msg_dds__LowCmd_()
         msg.mode_pr = 0
         msg.mode_machine = self.mode_machine
@@ -274,6 +283,9 @@ class G1DKeyboardTeleop:
 
     # ------------------------------------------------------------------ control
     def step(self, held, once, dt):
+        if self.sim.needs_sync():
+            self.sync_from_state()
+            print(RESYNC_MSG)
         for k in once:
             if k == "tab":
                 self.arms.cycle_side()

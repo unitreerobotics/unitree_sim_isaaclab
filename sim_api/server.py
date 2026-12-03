@@ -17,8 +17,10 @@ in the simulator's main loop (``process()`` / ``after_step()``), between two con
 Modes:
 * ``realtime`` (default): the control loop runs at --step_hz as before (DDS / teleoperation); ``pause`` / ``resume``.
 * ``stepped``: the loop only renders until ``step(n)`` is requested; the n steps run without real-time pacing.
-  Joint targets given to ``step`` (or ``set_joint_targets``) override the action provider for those joints until
-  ``clear_joint_targets`` / ``reset`` / switching back to realtime. Joints without a target follow the provider (DDS).
+Joint targets (``set_joint_targets``, in both modes; or given to ``step``) override the action provider for those
+joints until ``clear_joint_targets`` / ``reset`` / a mode switch; the joints move to them and hold them (like the real
+motors hold their last command), the other joints follow the provider (DDS). In real time the simulation keeps
+running meanwhile (objects, the base's momentum); for reproducible runs use the stepped mode.
 """
 
 from __future__ import annotations
@@ -255,15 +257,14 @@ class SimApiServer:
                 raise ApiError("INVALID_ARGUMENT", f"mode: {' | '.join(MODES)}")
             if self._step_job is not None:
                 raise ApiError("INVALID_SIM_STATE", "a step request is running")
-            self.mode, self.paused = mode, False
+            previous, self.mode, self.paused = self.mode, mode, False
             self.controller.set_pacing(mode == "realtime")
-            if mode == "realtime" and self.override:
-                self.override.clear()  # DDS / teleoperation owns the joints again
+            if self.override and mode != previous:
+                self.override.clear()  # a mode switch starts without targets (DDS / teleoperation owns the joints)
             return self._status()
         if cmd == "step":
             return self._step(req)
-        if cmd == "set_joint_targets":
-            self._need_mode("stepped", "joint targets")
+        if cmd == "set_joint_targets":  # both modes
             self._set_targets(a.get("targets"))
             return {"overridden": self.override.overridden}
         if cmd == "clear_joint_targets":
@@ -375,6 +376,10 @@ class SimApiServer:
                             "root_pose": {"pos": _lst(pos, 4), "quat_xyzw": _lst(pose[3:7], 5), "frame": "env"}}
         if "objects" in fields:
             out["objects"] = self._objects()
+        if "cameras" in fields:
+            out["cameras"] = self._cameras()
+        if "scene_objects" in fields:
+            out["scene_objects"] = self._scene_objects()
         if "rewards" in fields:
             out["rewards"] = self._rewards()
         if "terminations" in fields:
@@ -400,6 +405,112 @@ class SimApiServer:
                     o["joint_pos"] = _lst(_t(s["joint_position"])[0], 4)
                 objs[name] = o
         return objs
+
+    def _scene_objects(self) -> dict:
+        """Movable rigid bodies of the scene that are not task assets (the props of a USD scene: goods on shelves,
+        fruit in baskets, ...): {"names", "pos", "quat_xyzw"} in the env frame, read with the physics tensor API
+        (valid with GPU dynamics too). Robot links, articulation links, kinematic and registered task objects are
+        left out. The body list is built once (first call)."""
+        import numpy as np
+
+        if getattr(self, "_scene_view", None) is None:
+            self._scene_view = self._build_scene_view()
+        names, view = self._scene_view
+        if view is None or not names:
+            return {"names": [], "pos": [], "quat_xyzw": [], "frame": "env"}
+        tr = view.get_transforms()
+        tr = np.asarray(tr.numpy() if hasattr(tr, "numpy") else tr.cpu().numpy(), dtype=np.float64).reshape(-1, 7)
+        origin = np.asarray(_t(self.env.scene.env_origins)[0].cpu().numpy(), dtype=np.float64)
+        return {"names": names, "pos": np.round(tr[:, :3] - origin, 4).tolist(),
+                "quat_xyzw": np.round(tr[:, 3:7], 4).tolist(), "frame": "env"}
+
+    def _build_scene_view(self):
+        try:
+            import omni.usd
+            from pxr import Usd, UsdPhysics
+
+            env = self.env
+            stage = omni.usd.get_context().get_stage()
+            root = stage.GetPrimAtPath("/World/envs/env_0")
+            if not root:
+                return [], None
+            skip = []  # the robot and the registered task assets (reported as "objects")
+            for group in (getattr(env.scene, "articulations", {}), getattr(env.scene, "rigid_objects", {})):
+                for asset in group.values():
+                    skip.append(str(asset.cfg.prim_path).replace("env_.*", "env_0").rstrip("/"))
+            prims = list(Usd.PrimRange(root, Usd.TraverseInstanceProxies()))
+            try:
+                from tasks.common_scene.usd_scene import articulated_bodies
+
+                arti = articulated_bodies(prims)
+            except Exception:
+                arti = set()
+            paths = []
+            for prim in prims:
+                path = str(prim.GetPath())
+                if (not prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.GetAttribute("physics:kinematicEnabled").Get()
+                        or prim.GetAttribute("physics:rigidBodyEnabled").Get() is False or prim.GetPath() in arti
+                        or any(path == k or path.startswith(k + "/") for k in skip)):
+                    continue
+                paths.append(path)
+            if not paths:
+                return [], None
+            view = env.sim.physics_manager.backend.simulation_view.create_rigid_body_view(paths)
+            if not view.count or view.count != len(paths):
+                return [], None
+            return [p[len("/World/envs/env_0/"):] for p in paths], view
+        except Exception as e:  # noqa: BLE001 - another physics backend / no tensor API
+            print(f"[sim_api] scene objects unavailable ({type(e).__name__}: {e})")
+            return [], None
+
+    # ROS optical frame (x right, y down, z forward) expressed in the camera frames of the other conventions (xyzw)
+    _TO_ROS = {"ros": (0.0, 0.0, 0.0, 1.0), "opengl": (1.0, 0.0, 0.0, 0.0), "world": (-0.5, 0.5, -0.5, 0.5)}
+
+    def _cameras(self) -> dict:
+        """Pose of every camera NOW, in the env frame and in the robot's base (root link) frame: ROS optical
+        convention (x right, y down, z forward = viewing direction), with its intrinsics. A camera mounted on a robot
+        link follows that link's pose (lift, waist, arm joints); other cameras: the sensor's own pose."""
+        import torch
+        from isaaclab.sensors import Camera
+        from isaaclab.utils.math import combine_frame_transforms, subtract_frame_transforms
+
+        env = self.env
+        robot = env.scene["robot"]
+        d = robot.data
+        body_names = list(d.body_names)
+        body_pose = _t(d.body_link_pose_w)[0]
+        root = _t(d.root_link_pose_w)[0]
+        origin = _t(env.scene.env_origins)[0].to(root.device)
+        out = {}
+        for name, sensor in env.scene.sensors.items():
+            if not isinstance(sensor, Camera):
+                continue
+            c = sensor.cfg
+            parts = [x for x in str(c.prim_path).split("/") if x]
+            link = next((x for x in reversed(parts[:-1]) if x in body_names), None)
+            try:
+                if link is not None:
+                    bp = body_pose[body_names.index(link)]
+                    off_p = torch.tensor(list(c.offset.pos), dtype=bp.dtype, device=bp.device)
+                    off_q = torch.tensor(list(c.offset.rot), dtype=bp.dtype, device=bp.device)
+                    to_ros = torch.tensor(self._TO_ROS.get(c.offset.convention, self._TO_ROS["ros"]), dtype=bp.dtype,
+                                          device=bp.device)
+                    pos, quat = combine_frame_transforms(bp[None, :3], bp[None, 3:7], off_p[None], off_q[None])
+                    _, quat = combine_frame_transforms(pos, quat, torch.zeros_like(pos), to_ros[None])
+                else:
+                    pos, quat = _t(sensor.data.pos_w)[:1].to(root.device), _t(sensor.data.quat_w_ros)[:1].to(root.device)
+                bpos, bquat = subtract_frame_transforms(root[None, :3], root[None, 3:7], pos, quat)
+                cam = {"width": c.width, "height": c.height, "mounted_on": link,
+                       "env": {"pos": _lst(pos[0] - origin, 5), "quat_xyzw": _lst(quat[0], 6)},
+                       "base": {"pos": _lst(bpos[0], 5), "quat_xyzw": _lst(bquat[0], 6)}}
+                try:
+                    cam["intrinsics"] = [_lst(row, 3) for row in _t(sensor.data.intrinsic_matrices)[0]]
+                except Exception:
+                    pass
+                out[name] = cam
+            except Exception as e:  # noqa: BLE001
+                out[name] = {"error": f"{type(e).__name__}: {e}"}
+        return out
 
     def _episode_info(self) -> dict:
         r = self._rewards()

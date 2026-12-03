@@ -10,6 +10,7 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo">U</span><span>Unitree Sim Launcher</span></div>
+  <div class="lang-switch" id="btn-lang" data-no-i18n title="切换语言 / Switch language"><button data-lang="zh">中文</button><button data-lang="en">EN</button></div>
   <nav class="tabs" id="tabs">
     <button data-tab="launch" class="active">启动仿真</button>
     <button data-tab="build">创建任务</button>
@@ -19,7 +20,7 @@
   <div class="status-area">
     <span class="pill" id="pill-sim" title="仿真状态"><i class="dot"></i><span>仿真未运行</span></span>
     <span class="pill" id="pill-dds" title="DDS 连接（仿真域 1 / 真机域 0）"><i class="dot"></i><span>DDS 未连接</span></span>
-    <button class="btn danger small" id="btn-estop" title="停止本工具发出的所有底盘 / 关节命令" hidden>■ 急停</button>
+    <button class="btn danger small" id="btn-estop" data-estop title="停止本工具发出的所有底盘 / 关节命令" hidden>■ 急停</button>
   </div>
 </header>
 
@@ -71,6 +72,9 @@
               <option value="follow">跟随机器人</option><option value="none">不设置</option>
             </select>
           </label>
+          <label>灯光
+            <div class="seg" data-name="lighting"><button data-v="camera" title="Isaac Sim 的 Camera Light：隐藏场景灯光，光从相机位置照出（视口和机器人相机都是）">Camera Light</button><button data-v="stage" title="Isaac Sim 的 Stage Lights：使用场景自带的灯光（球形环境光、USD 场景灯）">Stage Lights</button></div>
+          </label>
           <label>相机（图像服务）
             <div class="checks" data-name="cameras">
               <label><input type="checkbox" value="front_camera">头部左</label>
@@ -79,29 +83,18 @@
               <label><input type="checkbox" value="right_wrist_camera">右腕</label>
             </div>
           </label>
-          <label data-show="robot=r1a7d">R1-A7-D 速度档位
-            <div class="seg" data-name="r1a7d_gear"><button data-v="low">低</button><button data-v="mid">中</button><button data-v="high">高</button></div>
+          <label data-show="robot=g1d,h2d,r1a7d">真机对齐参数（robots/sysid：底盘延迟 / 加减速、关节摩擦 / 偏置、腰部摩擦）
+            <div class="seg" data-name="sim_align"><button data-v="on">开（贴近真机）</button><button data-v="off">关（理想响应）</button></div>
           </label>
-          <label>运行模式
-            <div class="seg" data-name="mode"><button data-v="teleop">遥操作</button><button data-v="replay">数据回放</button><button data-v="generate">数据生成</button></div>
-          </label>
-          <label class="inline-row" data-show="mode=teleop"><input type="checkbox" data-name="sim_api"> 仿真控制接口（Agent / SDK：暂停、步进、带种子复位、奖励）</label>
-          <label data-show="sim_api=true">启动时的仿真节奏
-            <div class="seg" data-name="sim_api_mode"><button data-v="realtime">实时（遥操作）</button><button data-v="stepped">步进（按请求前进）</button></div>
-          </label>
-          <label data-show="mode=replay,generate">数据目录（xr_teleoperate 录制）
-            <div class="row"><input class="input" data-name="file_path"><button class="btn small" data-browse="file_path" data-dirs="1">浏览</button></div>
-          </label>
-          <label data-show="mode=generate">输出目录 <input class="input" data-name="generate_data_dir"></label>
-          <div class="checks" data-show="mode=generate">
-            <label><input type="checkbox" data-name="modify_light">修改光照</label>
-            <label><input type="checkbox" data-name="modify_camera">修改相机</label>
-            <label><input type="checkbox" data-name="rerun_log">rerun 日志</label>
-          </div>
+          <label class="inline-row"><input type="checkbox" data-name="sim_api"> 仿真控制接口（Agent / SDK：暂停、带种子复位、奖励）</label>
           <details>
             <summary>高级选项</summary>
-            <label>相机标定文件（默认 robots/uniclib_calibration.json）
+            <label>仿真 DDS 网卡（留空：由 DDS 库自动选择物理网卡，其它机器可访问仿真；lo：仅本机，拔网线 / 改地址不会断开控制）
+              <input class="input" data-name="dds_iface" placeholder="自动">
+            </label>
+            <label>相机标定文件（默认：按机器人使用 calib/ 中的默认文件）
               <div class="row"><input class="input" data-name="camera_calib" placeholder="默认"><button class="btn small" data-browse="camera_calib" data-ext=".json">浏览</button></div>
+              <span class="muted small">真机相机的内参、头部双目外参和腕部手眼标定（uni_calib 导出），仿真相机按它构建，Agent 的像素→3D 换算也用它。文件缺失或不完整时，使用 calib/ 中对应机器人的默认文件：G1-D / G1 用 g1_d，R1-A7-D / R1-7A 用 r1_d，H2-D / H1-2 用 h2_d。修改后重启仿真生效。</span>
             </label>
             <div class="row2">
               <label>渲染帧率 <input class="input" type="number" data-name="render_fps" min="1" max="120"></label>
@@ -171,24 +164,42 @@
         <div class="muted small" id="b-scenes"></div>
       </div></div>
       <div class="step"><span class="n">2</span><div class="grow">
-        <b>机器人 + 末端执行器</b>（可多选，每个组合生成一个任务）
-        <div id="b-robots" class="profile-grid"></div>
+        <b>机器人 + 末端执行器 <span class="hi" title="必填">*</span></b>（至少选一个，可多选，每个组合生成一个任务）
+        <div class="msel" id="b-robots-wrap">
+          <button type="button" class="input msel-btn" id="b-robots-btn"><span id="b-robots-sum" class="muted">请选择</span><span class="caret">▾</span></button>
+          <div class="msel-pop" id="b-robots" hidden></div>
+        </div>
       </div></div>
       <div class="step"><span class="n">3</span><div class="grow">
         <b>任务名与机器人位姿</b>
         <div class="row2">
-          <label>任务名 <input class="input" id="b-name" placeholder="例如 Kitchen"></label>
-          <label>穹顶光强度 <input class="input" id="b-dome" type="number" placeholder="自动"></label>
+          <label><span>任务名 <b class="hi" title="必填">*</b></span><input class="input" id="b-name" required placeholder="必填，例如 Kitchen"></label>
         </div>
         <div class="muted small">任务 ID：<span class="mono" id="b-ids">—</span></div>
-        <div class="seg" id="b-pose-mode"><button data-v="auto" class="on">自动（RobotBase 标记 / 空地）</button><button data-v="manual">手动指定</button></div>
-        <div class="row3" id="b-pose" hidden>
-          <label>x [m] <input class="input" id="b-x" type="number" step="0.05" value="0"></label>
-          <label>y [m] <input class="input" id="b-y" type="number" step="0.05" value="0"></label>
-          <label>朝向 yaw [°] <input class="input" id="b-yaw" type="number" step="5" value="0"></label>
+        <div class="seg" id="b-pose-mode"><button data-v="auto" class="on">自动（RobotBase 标记 / 最佳工作台位置）</button><button data-v="pick">在场景中选择…</button></div>
+        <div class="muted small" id="b-pose-note"></div>
+      </div></div>
+      <div class="step"><span class="n">4</span><div class="grow">
+        <b>灯光</b>
+        <div class="muted small">场景灯光：USD 中自带的灯（吸顶灯、筒灯等），有阴影。渲染器环境光：Isaac Lab 默认开启（强度 1），无阴影、均匀照亮所有表面（封闭房间内也是），画面亮但偏平；调低或设为 0 后由场景灯光决定明暗。穹顶光：来自天空方向的光，室内会被墙和天花板挡住，适合室外或开阔场景。</div>
+        <div class="seg" id="b-dome-mode"><button data-v="auto" class="on">自动（场景自带灯光时不加穹顶光）</button><button data-v="on">添加穹顶光</button><button data-v="off">不加穹顶光</button></div>
+        <div class="row2" id="b-dome-opts" hidden>
+          <label>穹顶光强度 <input class="input" id="b-dome" type="number" min="0" step="100" value="1000"></label>
+          <label>穹顶光颜色 <input class="input" id="b-dome-color" type="color" value="#bfbfbf"></label>
         </div>
+        <div class="row2">
+          <label>场景灯光强度倍数（1 = 原样，0 = 关闭）<input class="input" id="b-scene-lights" type="number" min="0" step="0.1" value="1"></label>
+          <label>渲染器环境光强度（1 = 默认，0 = 关闭）<input class="input" id="b-ambient" type="number" min="0" step="0.1" value="1"></label>
+        </div>
+        <div class="checks"><label><input type="checkbox" id="b-metallic">保留机器人金属质感（需要开阔的穹顶光可反射，否则金属部件发黑）</label></div>
+        <div class="muted small">生成后也可以在场景 SPEC 文件里修改 <code>dome_light</code> / <code>dome_color</code> / <code>scene_lights</code> / <code>ambient_light</code> / <code>robot_metallic</code>，修改后重启仿真生效。</div>
+      </div></div>
+      <div class="step"><span class="n">5</span><div class="grow">
+        <b>选项</b>
         <div class="checks">
-          <label><input type="checkbox" id="b-check">生成后无界面检查并渲染预览图（每个任务约 1–2 分钟）</label>
+          <label><input type="checkbox" id="b-scene-check" checked>生成后检查场景物理（GPU 跑 1000 步：沉降时掉落 / 翻倒、运行中滑动 / 翻倒 / NaN、缓慢爬行、复位能否恢复；每个场景约 2–4 分钟）</label>
+          <label><input type="checkbox" id="b-scene-repair" checked>检查不过时自动修复（换几组物理参数重跑检查，最多 4 组、每组约 2–4 分钟，把最好的一组写进场景配置）</label>
+          <label><input type="checkbox" id="b-check">生成后无界面检查并渲染预览图（每个任务约 1–2 分钟；不勾选时用站位俯视图作为预览图）</label>
           <label><input type="checkbox" id="b-force">覆盖手动编辑过的生成文件</label>
         </div>
       </div></div>
@@ -199,6 +210,10 @@
     </div>
     <div class="panel">
       <div class="col-head"><h2>输出</h2><span class="muted" id="b-job-state"></span><button class="btn ghost small" id="b-stop" hidden>停止</button></div>
+      <div id="b-progress-box" hidden>
+        <div class="progress"><div id="b-progress"></div></div>
+        <div class="muted small" id="b-stage"></div>
+      </div>
       <div id="b-result"></div>
       <pre class="log" id="b-log"></pre>
     </div>
@@ -207,67 +222,53 @@
 
 <!-- ============================================================ 真机校准 -->
 <section class="page" id="page-calib">
+  <!-- e-stop always in reach on this page (fixed bottom right); same command as the header button -->
+  <button class="btn estop-float" id="calib-estop" data-estop hidden title="立即急停：手臂原地保持后缓慢释放；只影响本工具发出的命令">■ 急停</button>
   <div class="panel connect">
     <div class="connect-row">
       <label>机器人 <select class="input" id="c-robot"></select></label>
       <label>末端执行器 <select class="input" id="c-ee"></select></label>
-      <label>连接真机的网卡（DDS 域 0）<select class="input" id="c-iface"></select></label>
-      <label id="c-gear-wrap">R1-A7-D 档位 <select class="input" id="c-gear"><option value="low">低</option><option value="mid">中</option><option value="high">高</option></select></label>
-      <label>真机图像服务 IP <input class="input" id="c-imghost" placeholder="可选，如 192.168.123.164"></label>
+      <label>真机网卡 <select class="input" id="c-iface"></select></label>
       <div class="actions"><button class="btn primary" id="c-connect">连接</button><button class="btn" id="c-disconnect" hidden>断开</button></div>
     </div>
-    <div class="warn-box small" id="c-detect" hidden></div>
-    <div class="muted small">仿真固定使用 DDS 域 1，真机固定使用 DDS 域 0。本工具<b>不会</b>向真机发送关节命令；底盘激励需要逐次安全确认，急停只影响本工具发出的命令。</div>
+    <div class="small" id="c-status"></div>
   </div>
 
-  <div class="calib-grid">
-    <div class="panel">
-      <div class="col-head"><h2>实时监控</h2><label class="inline"><input type="checkbox" id="c-mirror">把真机命令实时镜像到仿真</label></div>
-      <div class="sides">
-        <div><h3>真机 <span class="muted">域 0</span></h3><div id="c-real"></div></div>
-        <div><h3>仿真 <span class="muted">域 1</span></h3><div id="c-sim"></div></div>
+  <div class="panel" id="arm-panel">
+    <div class="col-head"><h2>手臂激励</h2><span class="muted small" id="arm-sum"></span></div>
+    <div class="danger-box">⚠ <b>真机校准时手臂会自动运动。</b>开始前必须确保机器人周围 <b class="arm-radius">—</b> m 内无人、无障碍物（桌子等已移开），遥控器 / 急停在手边并有人专门看护；运动中发现任何异常立即按页面右下角的“急停”或遥控器急停。</div>
+    <div class="arm-grid">
+      <div class="arm-anim">
+        <div class="arm-views"><canvas id="arm-3d" title="左键拖动旋转，右键拖动平移，滚轮缩放"></canvas>
+          <div class="arm-overlay small" id="arm-loading">正在加载机器人模型 …</div>
+          <div class="seg small arm-cam" id="arm-camera"><button data-v="front" class="on">斜前方</button><button data-v="side">正面</button><button data-v="top">俯视（安全圈）</button><button data-v="back">斜后方</button></div></div>
+        <div class="row arm-tl"><button class="btn small" id="arm-play">▶ 播放</button><input type="range" id="arm-time" min="0" max="1000" value="0"><span class="mono small" id="arm-clock"></span>
+          <div class="seg small" id="arm-speed"><button data-v="1">1×</button><button data-v="4" class="on">4×</button><button data-v="10">10×</button></div></div>
+        <div class="arm-seg" id="arm-seg">选择机器人后显示动作预览</div>
+        <div class="muted small">动画即实际动作；地面红圈为需要清空的安全半径。起始姿态：<span id="arm-src">—</span></div>
       </div>
-      <h3>关节对比（仿真 − 真机）</h3>
-      <div class="table-wrap"><table class="tbl" id="c-joints"></table></div>
-    </div>
-
-    <div class="panel">
-      <h2>采集数据</h2>
-      <div class="mode-cards">
-        <div class="mode-card">
-          <h3>① 被动录制</h3>
-          <p class="muted small">由操作员用遥控器或遥操作驱动真机，本工具只读录制命令与状态。勾选“镜像”后，真机命令同时驱动仿真，可直接得到同输入下的对比数据。</p>
-          <div class="row"><input class="input" id="r-label" placeholder="录制名称（可选）"></div>
-          <div class="seg small" id="r-mode"><button data-v="real" class="on">仅真机</button><button data-v="mirror">真机 + 镜像到仿真</button><button data-v="sim">仅仿真</button></div>
-          <div class="actions"><button class="btn primary" id="r-start">● 开始录制</button><button class="btn danger" id="r-stop" hidden>■ 停止录制</button><span class="mono" id="r-timer"></span></div>
-        </div>
-        <div class="mode-card muted small" id="excite-na" hidden>② 底盘激励：当前机器人没有移动底盘（仅 G1-D、R1-A7-D 可用）。</div>
-        <div class="mode-card" id="excite-card">
-          <h3>② 底盘激励（辨识底盘响应）</h3>
-          <p class="muted small">按标准序列（正反向全速 / 半速阶跃与停顿）发送底盘命令并自动录制，用于拟合延迟、增益、加减速。</p>
-          <div class="row3">
-            <label>轴 <select class="input" id="e-axis"><option value="linear">前进 [m/s]</option><option value="angular">转向 [rad/s]</option><option value="lift">升降 [-1..1]</option></select></label>
-            <label>幅值 <input class="input" id="e-amp" type="number" step="0.05" value="0.2"></label>
-            <label>重复 <input class="input" id="e-rep" type="number" min="1" max="5" value="1"></label>
-          </div>
-          <div class="checks"><label><input type="checkbox" id="e-sim" checked>仿真</label><label><input type="checkbox" id="e-real">真机</label></div>
-          <div class="muted small" id="e-preview"></div>
-          <label class="confirm" id="e-confirm-wrap" hidden><input type="checkbox" id="e-confirm">我确认：真机周围 <b id="e-space">2</b> m 内无人无障碍，遥控器急停在手边</label>
-          <div class="actions"><button class="btn primary" id="e-start">▶ 开始激励</button><button class="btn danger" id="e-stop" hidden>■ 停止</button><span class="mono" id="e-progress"></span></div>
-        </div>
+      <div class="arm-ctrl">
+        <div class="warn-box small" id="arm-warn" hidden></div>
+        <div><div class="muted small">幅度</div><div class="seg small" id="arm-scale"><button data-v="0.25">25%</button><button data-v="0.5" class="on">50%</button><button data-v="0.75">75%</button><button data-v="1">100%</button></div></div>
+        <div><div class="muted small">关节（双臂同时）</div><div class="checks arm-joints" id="arm-joints"></div></div>
+        <div class="checks"><label title="完整运行检查、计时与录制，但不向真机发送任何命令"><input type="checkbox" id="arm-dry">演练（不发送命令）</label></div>
+        <div class="warn-box small" id="arm-debug-wrap" hidden><div><b>R1-A7-D 需要先进入调试模式</b>（释放厂商运控服务 ai）。进入后手臂会卸力下垂，请先扶住手臂；标定结束后不会自动退出调试模式，恢复正常运控需重启机器人。</div><div><button class="btn small" id="arm-debug">进入调试模式</button></div></div>
+        <div class="arm-checklist" id="arm-checklist" hidden></div>
+        <div class="actions"><button class="btn primary" id="arm-start">▶ 开始手臂激励</button><button class="btn" id="arm-stop" hidden title="在当前位置保持，回到起始姿态后缓慢释放">■ 停止</button><button class="btn danger" id="arm-estop" data-estop hidden title="原地保持后缓慢释放（不回到起始姿态），底盘发零速度">■ 急停</button></div>
+        <div class="arm-progress small" id="arm-progress"></div>
       </div>
     </div>
   </div>
 
   <div class="panel">
-    <div class="col-head"><h2>录制</h2><span class="muted small">保存在 data/launcher/recordings/。“回放到仿真”把录制中的真机命令按原时序发给正在运行的仿真并录下仿真响应。</span></div>
+    <div class="col-head"><h2>录制</h2><span class="muted small">“回放到仿真”：把录到的真机命令发给校准空场景（自动启动），用于验证写入的参数</span></div>
     <div class="table-wrap"><table class="tbl" id="rec-table"></table></div>
   </div>
 
   <div class="panel" id="ana-panel" hidden>
     <div class="col-head"><h2>分析结果 <span class="mono small" id="ana-id"></span></h2><span class="muted" id="ana-note"></span></div>
-    <div id="ana-base"></div>
     <div id="ana-joints"></div>
+    <div id="ana-arm"></div>
   </div>
 </section>
 
@@ -279,6 +280,12 @@
       <p class="muted">Agent 通过 MCP（推荐）或 HTTP API 使用与界面相同的功能：查任务、启动 / 停止仿真、读取仿真与真机状态、看相机、移动底盘、设关节（仅仿真）、分析校准数据、从 USD 创建任务。MCP 服务会在本工具未运行时自动启动它。</p>
       <h3>Claude Code</h3>
       <div class="cmd"><code id="a-claude"></code><button class="btn ghost small" data-copy="a-claude">复制</button></div>
+      <h3>Codex</h3>
+      <div class="cmd"><code id="a-codex"></code><button class="btn ghost small" data-copy="a-codex">复制</button></div>
+      <p class="muted small">或写入 <code>~/.codex/config.toml</code>（与上面的命令二选一）：</p>
+      <div class="cmd"><code id="a-codex-toml" class="pre"></code><button class="btn ghost small" data-copy="a-codex-toml">复制</button></div>
+      <p class="muted small">使用示例：在 Codex 里直接用自然语言下达任务。这个例子只读取与观察，不移动机器人。</p>
+      <div class="cmd"><code id="a-codex-use" class="pre">codex "用 unitree-sim 工具：list_tasks 找超市任务，launch_sim（dds_iface 用 lo），wait_sim_ready 直到就绪，然后 get_camera_image(info=true) 告诉我头部相机看到了什么。不要移动机器人。"</code><button class="btn ghost small" data-copy="a-codex-use">复制</button></div>
       <h3>其它 MCP 客户端（JSON 配置）</h3>
       <div class="cmd"><code id="a-json" class="pre"></code><button class="btn ghost small" data-copy="a-json">复制</button></div>
       <h3>HTTP API</h3>
@@ -315,7 +322,56 @@
   <div class="actions"><span class="muted small" id="fs-sel"></span><button class="btn primary" id="fs-ok">选择</button></div>
 </dialog>
 
+<!-- simulator port in use -->
+<dialog id="port-dialog">
+  <div class="fs-head"><b id="port-title">端口被占用</b><button class="btn ghost small" id="port-close">✕</button></div>
+  <div class="muted small" id="port-intro"></div>
+  <div id="port-body"></div>
+  <div class="actions"><span class="muted small" id="port-note"></span>
+    <button class="btn small" id="port-copy">复制排查命令</button>
+    <button class="btn small" id="port-recheck">重新检查</button>
+    <button class="btn primary small" id="port-ok">知道了</button></div>
+</dialog>
+
 <div id="toast"></div>
+<!-- scene pose picker -->
+<dialog id="pk-dialog" class="pick">
+  <div class="pk-head">
+    <h2>在场景中选择机器人位姿</h2>
+    <span class="muted small" id="pk-state"></span>
+    <span class="grow"></span>
+    <button class="btn ghost small" id="pk-refresh" title="场景文件修改过时重新分析">重新分析</button>
+    <button class="btn ghost small" id="pk-close">✕</button>
+  </div>
+  <div class="pk-body">
+    <div class="pk-map">
+      <canvas id="pk-canvas"></canvas>
+      <div class="pk-hint small">左键单击放置机器人，按住拖动设定朝向 · 右键拖动平移 · 滚轮缩放 · Q / E 旋转 15°</div>
+      <button class="btn small pk-fit" id="pk-fit">适应窗口</button>
+    </div>
+    <div class="pk-side">
+      <div class="checks">
+        <label><input type="checkbox" id="pk-show-surf" checked>工作台面</label>
+        <label><input type="checkbox" id="pk-show-obst">障碍物</label>
+        <label><input type="checkbox" id="pk-show-bad">不可用的候选</label>
+      </div>
+      <h3>推荐站位 <span class="muted small">按评分排序，点击选择</span></h3>
+      <div class="muted small">面向桌面 / 台面边缘，距离与参考任务相同，底盘与身体不碰撞，并为手臂预留空间：身体两侧到台面边缘左右各 0.5 m 内没有障碍（橙色虚线框），台面上方 0.4 m 深、0.45 m 高的工作区至少 90% 空闲（蓝色虚线框）。升降柱按台面高度自动调整。评分综合工作高度、台面进深、手臂空间、周围空间和可抓取物体。</div>
+      <div id="pk-cands" class="pk-cands"></div>
+      <h3>当前位姿</h3>
+      <div class="row3">
+        <label>x [m] <input class="input" id="pk-x" type="number" step="0.05"></label>
+        <label>y [m] <input class="input" id="pk-y" type="number" step="0.05"></label>
+        <label>朝向 yaw [°] <input class="input" id="pk-yaw" type="number" step="5"></label>
+      </div>
+      <div id="pk-status" class="pk-status"></div>
+      <div class="actions"><button class="btn" id="pk-cancel">取消</button><button class="btn primary" id="pk-ok">使用此位姿</button></div>
+    </div>
+  </div>
+</dialog>
+<script type="importmap">{"imports": {"three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/"}}</script>
+<script type="module" src="/static/arm3d.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

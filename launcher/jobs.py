@@ -38,6 +38,7 @@ class Job:
         self._lock = threading.Lock()
         full_env = {**os.environ, "PYTHONUNBUFFERED": "1", "OMNI_KIT_ACCEPT_EULA": "YES", "PROJECT_ROOT": REPO,
                     **(env or {})}
+        full_env = {k: v for k, v in full_env.items() if v is not None}  # env value None: not inherited
         self.proc = subprocess.Popen(argv, cwd=cwd, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True, bufsize=1, text=True,
                                      errors="replace")

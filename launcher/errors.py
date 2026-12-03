@@ -9,9 +9,10 @@ CODES = ("INVALID_ARGUMENT", "NOT_FOUND", "UNSUPPORTED_CAPABILITY", "INVALID_SIM
 
 
 class ApiError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, details: dict | None = None):
         super().__init__(message)
         self.code = code if code in CODES else "BACKEND_ERROR"
+        self.details = details  # structured data for the caller (e.g. {"port_conflict": [...]})
 
 
 def classify(e: BaseException) -> tuple:

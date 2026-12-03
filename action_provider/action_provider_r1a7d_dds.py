@@ -27,6 +27,7 @@ from robots.unitree_r1a7d import (
 class R1A7DDDSActionProvider(G1DDDSActionProvider):
     ROBOT = "R1-A7-D"
     LOWCMD_EXTRA = {R1A7D_WAIST_YAW_JOINT: 13, R1A7D_HEAD_PITCH_JOINT: 29, R1A7D_HEAD_YAW_JOINT: 30}
+    PD_EXTRA = {R1A7D_WAIST_YAW_JOINT: 13}  # the waist yaw driven like the arm motors
     LOWCMD_GATED = {}
     WAIST_PITCH_DDS = None  # R1-A7-D has no waist pitch
     WAIST_PITCH_JOINT = None

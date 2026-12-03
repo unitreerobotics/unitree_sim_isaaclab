@@ -10,15 +10,17 @@ from isaaclab.sensors import CameraCfg
 from isaaclab.utils import configclass
 import os
 
-from .camera_calibration import log_once, compose_pose, get_handeye, get_intrinsics, get_stereo_extrinsic, monotonic_radial_fit
+from .camera_calibration import (log_once, compose_pose, get_handeye, get_head_mount, get_intrinsics, get_stereo_extrinsic,
+                                 monotonic_radial_fit)
 
 # ---------------------------------------------------------------------------
-# G1 cameras: the real-robot calibration is used where it is usable, otherwise the robot asset (USD)
-# defines the camera (see camera_calibration.py for what "usable" means):
-#   head stereo : left eye = the G1 head camera of the asset (d435_link, original sim pose); right eye =
-#                 left eye + calibrated head_stereo extrinsic (else a parallel 60 mm baseline).
+# G1 cameras: the real-robot calibration is used where it is usable (whatever robot it was calibrated with),
+# otherwise the robot asset (USD) defines the camera (see camera_calibration.py for what "usable" means):
+#   head stereo : calibrated head mount (handeye.head) if its parent link is in the asset; else left eye = the G1
+#                 head camera of the asset (d435_link, original sim pose), right eye = left eye + calibrated
+#                 head_stereo extrinsic (else a parallel 60 mm baseline).
 #                 Intrinsics: calibration head_left / head_right (else the default pinhole camera).
-#   wrist       : calibrated hand-eye pose if it was calibrated with this robot asset, else the wrist
+#   wrist       : calibrated hand-eye pose if its reference link is in the asset, else the wrist
 #                 camera mount of the asset (hand-specific offsets below). Intrinsics: left/right_wrist.
 # ---------------------------------------------------------------------------
 G1_HEAD_CAMERA_PARENT = "d435_link"
@@ -49,9 +51,27 @@ def _head_stereo_poses(left_pos, left_rot):
     return left, compose_pose(*left, *rel)
 
 
+def _asset_link(asset: str, link: str) -> str:
+    """Prim path of ``link`` relative to the robot prim (flat G1 / H1-2 USDs: just the link name)."""
+    if link in (G1_HEAD_CAMERA_PARENT, H12_HEAD_CAMERA_PARENT):
+        return link
+    from robots.robot_assets import robot_link_prim_path
+
+    return robot_link_prim_path(asset, link)
+
+
+def _calibrated_or_asset_head(asset: str, parent: str, left_pos, left_rot, robot_name: str):
+    """(link, left_pose, right_pose): the calibrated head mount if its link is in ``asset``, else the asset's head camera."""
+    mount = get_head_mount(asset)
+    if mount is not None:
+        log_once(f"[camera_configs] {robot_name} head cameras: calibrated head mount ({mount[0]})")
+        return mount
+    return (parent, *_head_stereo_poses(left_pos, left_rot))
+
+
 def _g1_head_stereo_poses():
-    """(left_pose, right_pose) of the G1 head eyes in ``d435_link``."""
-    return _head_stereo_poses(G1_HEAD_LEFT_POS, G1_HEAD_LEFT_ROT)
+    """(link, left_pose, right_pose) of the G1 head eyes."""
+    return _calibrated_or_asset_head(_g1_robot_asset("gripper"), G1_HEAD_CAMERA_PARENT, G1_HEAD_LEFT_POS, G1_HEAD_LEFT_ROT, "G1")
 
 
 # H1-2: same scheme as the G1; the head camera of the asset is ``camera_link`` (x forward), the left eye keeps
@@ -65,6 +85,11 @@ def _h12_robot_asset() -> str:
     from robots.unitree import H12_CFG_WITH_INSPIRE_HAND
 
     return H12_CFG_WITH_INSPIRE_HAND.spawn.usd_path
+
+
+def _h12_head_stereo_poses():
+    """(link, left_pose, right_pose) of the H1-2 head eyes."""
+    return _calibrated_or_asset_head(_h12_robot_asset(), H12_HEAD_CAMERA_PARENT, H12_HEAD_LEFT_POS, H12_HEAD_LEFT_ROT, "H1-2")
 
 
 def calibrated_pinhole_spawn(
@@ -211,9 +236,9 @@ class CameraPresets:
 
         Mount: the G1 head camera of the asset (d435_link). Intrinsics: calibration ``head_left`` if usable.
         """
-        (pos, rot), _ = _g1_head_stereo_poses()
+        link, (pos, rot), _ = _g1_head_stereo_poses()
         return CameraBaseCfg.get_camera_config(
-            prim_path=f"{_ROBOT_PRIM}/{G1_HEAD_CAMERA_PARENT}/front_cam",
+            prim_path=f"{_ROBOT_PRIM}/{_asset_link(_g1_robot_asset('gripper'), link)}/front_cam",
             pos_offset=pos, rot_offset=rot, calib_name="head_left",
         )
 
@@ -221,9 +246,9 @@ class CameraPresets:
     def g1_front_right_camera(cls) -> CameraCfg:
         """head stereo RIGHT eye: left eye + calibrated stereo extrinsic (else parallel 60 mm baseline).
         Intrinsics: calibration ``head_right`` if usable."""
-        _, (pos, rot) = _g1_head_stereo_poses()
+        link, _, (pos, rot) = _g1_head_stereo_poses()
         return CameraBaseCfg.get_camera_config(
-            prim_path=f"{_ROBOT_PRIM}/{G1_HEAD_CAMERA_PARENT}/front_right_cam",
+            prim_path=f"{_ROBOT_PRIM}/{_asset_link(_g1_robot_asset('gripper'), link)}/front_right_cam",
             pos_offset=pos, rot_offset=rot, calib_name="head_right",
         )
 
@@ -261,9 +286,9 @@ class CameraPresets:
     def h12_front_camera(cls) -> CameraCfg:
         """H1-2 head stereo LEFT eye (``front_camera`` / image ``head``): the original front camera pose in
         ``camera_link``; intrinsics: calibration ``head_left`` if usable."""
-        (pos, rot), _ = _head_stereo_poses(H12_HEAD_LEFT_POS, H12_HEAD_LEFT_ROT)
+        link, (pos, rot), _ = _h12_head_stereo_poses()
         return CameraBaseCfg.get_camera_config(
-            prim_path=f"{_ROBOT_PRIM}/{H12_HEAD_CAMERA_PARENT}/front_cam",
+            prim_path=f"{_ROBOT_PRIM}/{_asset_link(_h12_robot_asset(), link)}/front_cam",
             pos_offset=pos, rot_offset=rot, calib_name="head_left",
         )
 
@@ -271,9 +296,9 @@ class CameraPresets:
     def h12_front_right_camera(cls) -> CameraCfg:
         """H1-2 head stereo RIGHT eye: left eye + calibrated stereo extrinsic (else parallel 60 mm baseline);
         intrinsics: calibration ``head_right`` if usable."""
-        _, (pos, rot) = _head_stereo_poses(H12_HEAD_LEFT_POS, H12_HEAD_LEFT_ROT)
+        link, _, (pos, rot) = _h12_head_stereo_poses()
         return CameraBaseCfg.get_camera_config(
-            prim_path=f"{_ROBOT_PRIM}/{H12_HEAD_CAMERA_PARENT}/front_right_cam",
+            prim_path=f"{_ROBOT_PRIM}/{_asset_link(_h12_robot_asset(), link)}/front_right_cam",
             pos_offset=pos, rot_offset=rot, calib_name="head_right",
         )
 

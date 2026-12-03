@@ -23,17 +23,20 @@ SIM_DOMAIN = 1
 REAL_DOMAIN = 0
 
 DEFAULT_SETTINGS = {
-    "python": sys.executable,  # interpreter that runs sim_main.py / the tools (the Isaac Lab environment)
+    # interpreter that runs sim_main.py / the tools: always the one running the launcher (the Isaac Lab environment it
+    # was started from), never a remembered path - a remembered one would keep using an old environment
+    "python": sys.executable,
     "launch": {  # last used launch options (pre-filled in the UI)
         "device": "cpu",
         "display": "window",  # window | stream (--no_render + WebRTC livestream)
         "public_ip": "127.0.0.1",
         "view_camera": "auto",
+        "lighting": "camera",  # camera (Isaac Sim's Camera Light) | stage (the scene's lights), sim_main --lighting
         "render_fps": 30,
         "step_hz": 100,
         "camera_calib": "",
         "cameras": ["front_camera", "front_right_camera", "left_wrist_camera", "right_wrist_camera"],
-        "r1a7d_gear": "low",
+        "sim_align": "on",  # on | off: real-robot alignment of the wheeled robots (robots/sysid, UNITREE_SIM_ALIGN)
         "mode": "teleop",  # teleop | replay | generate
         "file_path": "",
         "generate_data_dir": "./data",
@@ -43,6 +46,9 @@ DEFAULT_SETTINGS = {
         "extra_args": "",
         "sim_api": True,  # sim_main.py --sim_api (pause / step / reset with seed / state for agents and the SDK)
         "sim_api_mode": "realtime",  # realtime | stepped
+        # network interface of the simulator's DDS (domain 1): "" = chosen by the SDK (a real NIC: other machines can
+        # reach the simulator, but a pulled cable / changed address cuts it), "lo" = this machine only (robust)
+        "dds_iface": "",
     },
     "history": [],  # recent launches [{task, options, time}]
     "task_overrides": {},  # task id -> {robot, end_effector, hand_flag}: choice made in the UI (launcher/catalog.py)
@@ -77,7 +83,7 @@ def load_settings() -> dict:
     with _lock:
         try:
             with open(SETTINGS_FILE) as f:
-                return _merge(DEFAULT_SETTINGS, json.load(f))
+                return {**_merge(DEFAULT_SETTINGS, json.load(f)), "python": sys.executable}
         except (OSError, ValueError):
             return copy.deepcopy(DEFAULT_SETTINGS)
 
@@ -85,10 +91,11 @@ def load_settings() -> dict:
 def save_settings(settings: dict) -> dict:
     merged = _merge(DEFAULT_SETTINGS, settings)
     with _lock:
+        stored = {k: v for k, v in merged.items() if k != "python"}
         os.makedirs(CONFIG_DIR, exist_ok=True)
         tmp = SETTINGS_FILE + ".tmp"
         with open(tmp, "w") as f:
-            json.dump(merged, f, indent=2, ensure_ascii=False)
+            json.dump(stored, f, indent=2, ensure_ascii=False)
         os.replace(tmp, SETTINGS_FILE)
     return merged
 

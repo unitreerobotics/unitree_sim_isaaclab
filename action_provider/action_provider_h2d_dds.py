@@ -37,11 +37,13 @@ from tasks.common_observations.h2d_state import g1_dex1_to_h2d_finger, dex1_moto
 class H2DDDSActionProvider(G1DDDSActionProvider):
     ROBOT = "H2-D"
     LOWCMD_EXTRA = {H2D_HEAD_PITCH_JOINT: 29, H2D_HEAD_YAW_JOINT: 30}
+    PD_EXTRA = {}  # no waist yaw (the waist pitch has its own topic)
     LOWCMD_GATED = {}
     WAIST_PITCH_DDS = "g1d_waist_pitch"  # rt/waistpitchcmd / rt/waistpitchstate, same topics / messages as the G1-D flagship
     WAIST_PITCH_JOINT = H2D_WAIST_PITCH_JOINT
     WAIST_PITCH_SIGN = H2D_WAIST_PITCH_SIGN
     WAIST_PITCH_MAX_SPEED = H2D_WAIST_PITCH_MAX_SPEED
+    WAIST_PITCH_PD = False  # the real H2-D waist pitch follows a q-only position profile (unirobot: mode 0), not a PD motor
     LIFT_JOINTS = (H2D_LIFT_JOINT,)
     LIFT_STAGE_MAX = H2D_LIFT_TRAVEL
     LIFT_ZERO = H2D_LIFT_ZERO

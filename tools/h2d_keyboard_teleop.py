@@ -47,6 +47,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from arm_ik import CartesianArms  # noqa: E402
+from teleop_sync import RESYNC_MSG, SimWatch  # noqa: E402
 from g1d_keyboard_teleop import (  # noqa: E402
     BASE_V,
     BASE_W,
@@ -105,6 +106,7 @@ class H2DKeyboardTeleop:
         self.lowstate = self.height = self.odom = self.pitch_state = None
         self.grip_state = {"left": None, "right": None}
         self.mode_machine = 0
+        self.sim = SimWatch()
         ChannelSubscriber("rt/lowstate", LowState_).Init(self._on_lowstate, 1)
         ChannelSubscriber("rt/hispeed_state", Point32_).Init(lambda m: setattr(self, "height", m), 1)
         ChannelSubscriber("rt/agv/odom", Odometry_).Init(lambda m: setattr(self, "odom", m), 1)
@@ -119,6 +121,7 @@ class H2DKeyboardTeleop:
         self.start = (0.0, 0.0, 0.0)
 
     def _on_lowstate(self, msg):
+        self.sim.on_state(msg)  # simulator (re)start detection (tools/teleop_sync.py)
         self.lowstate = msg
         self.mode_machine = msg.mode_machine
 
@@ -128,22 +131,30 @@ class H2DKeyboardTeleop:
         while self.lowstate is None and time.time() - t0 < timeout:
             time.sleep(0.05)
         if self.lowstate is None:
-            print("no rt/lowstate received - is sim_main.py running with --robot_type h2d? Starting from zero targets.")
+            print("no rt/lowstate received - is sim_main.py running with --robot_type h2d? Commanding once it is there.")
+            self.arms = CartesianArms(self.q[15:29], TCP_OFFSET, H2D_URDF, base_link=ARM_BASE_LINK)
         else:
-            for i in list(range(15, 29)) + [HEAD_PITCH, HEAD_YAW]:  # start from the current pose so nothing jumps
-                self.q[i] = float(self.lowstate.motor_state[i].q)
-            if self.pitch_state is not None:
-                self.waist_pitch = float(self.pitch_state.q)
-            for s in ("left", "right"):
-                st = self.grip_state[s]
-                if st is not None and len(st.states):
-                    self.grip[s] = clamp(float(st.states[0].q), *GRIPPER_RANGE)
+            self.sync_from_state()
             print("connected.")
+
+    def sync_from_state(self):
+        """Targets = the simulator's current pose (start, and after a simulator restart) so nothing jumps."""
+        for i in list(range(15, 29)) + [HEAD_PITCH, HEAD_YAW]:
+            self.q[i] = float(self.lowstate.motor_state[i].q)
+        if self.pitch_state is not None:
+            self.waist_pitch = float(self.pitch_state.q)
+        for s in ("left", "right"):
+            st = self.grip_state[s]
+            if st is not None and len(st.states):
+                self.grip[s] = clamp(float(st.states[0].q), *GRIPPER_RANGE)
         self.arms = CartesianArms(self.q[15:29], TCP_OFFSET, H2D_URDF, base_link=ARM_BASE_LINK)
         self.start = (self.waist_pitch, self.q[HEAD_PITCH], self.q[HEAD_YAW])
+        self.sim.synced()
 
     # ------------------------------------------------------------------ publishing
     def publish(self, v, w, lift):
+        if not self.sim.ready():
+            return  # no simulator (or a new one not synced yet): command nothing
         msg = unitree_hg_msg_dds__LowCmd_()
         msg.mode_pr = 0
         msg.mode_machine = self.mode_machine
@@ -171,6 +182,9 @@ class H2DKeyboardTeleop:
 
     # ------------------------------------------------------------------ control
     def step(self, held, once, dt):
+        if self.sim.needs_sync():
+            self.sync_from_state()
+            print(RESYNC_MSG)
         for k in once:
             if k == "tab":
                 self.arms.cycle_side()

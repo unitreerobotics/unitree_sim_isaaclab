@@ -1,0 +1,549 @@
+{
+  "format": "uniclib_calibration",
+  "format_version": 1,
+  "generated_at": "2026-12-02T11:26:02",
+  "device": {
+    "device_id": "4cbb4727f910",
+    "jetson_sn": null,
+    "id_source": "mac",
+    "id_iface": "eth10",
+    "id_mac": "4c:bb:47:27:f9:10",
+    "id_mac_kind": "permanent",
+    "eth0_mac": null,
+    "hostname": "ubuntu",
+    "system_version": "unitree_r1_nx_v2607"
+  },
+  "intrinsics": {
+    "left_wrist": {
+      "camera": "left_wrist",
+      "camera_name": "left wrist camera",
+      "resolution": {
+        "width": 640,
+        "height": 480
+      },
+      "camera_model": "Pinhole",
+      "image_size": [
+        480,
+        640
+      ],
+      "intrinsic": {
+        "fx": 300.9035767068047,
+        "fy": 301.61774336864556,
+        "cx": 325.4924455294752,
+        "cy": 267.5099844261578,
+        "k1": 0.07521264372621665,
+        "k2": -0.10732654018053059,
+        "p1": 0.0014578887679346315,
+        "p2": -0.00022660792460075656,
+        "k3": 0.039410041267357
+      },
+      "rms_px": 0.4342,
+      "p95_px": 0.8848,
+      "num_frames": 34,
+      "usable": true,
+      "calibrated_at": "2026-12-02T10:11:51",
+      "source": "this_copy"
+    },
+    "right_wrist": {
+      "camera": "right_wrist",
+      "camera_name": "right wrist camera",
+      "resolution": {
+        "width": 640,
+        "height": 480
+      },
+      "camera_model": "Pinhole",
+      "image_size": [
+        480,
+        640
+      ],
+      "intrinsic": {
+        "fx": 306.02383774729554,
+        "fy": 304.8673618091066,
+        "cx": 331.63898208541946,
+        "cy": 248.1502689283724,
+        "k1": 0.07291238002369864,
+        "k2": -0.09155490287618052,
+        "p1": 0.0021947510224205333,
+        "p2": 0.002080227067634229,
+        "k3": 0.025373249340277574
+      },
+      "rms_px": 0.4859,
+      "p95_px": 0.9487,
+      "num_frames": 27,
+      "usable": true,
+      "calibrated_at": "2026-12-02T10:18:01",
+      "source": "this_copy"
+    },
+    "head_left": {
+      "camera": "head_left",
+      "camera_name": "head left camera",
+      "resolution": {
+        "width": 544,
+        "height": 448
+      },
+      "camera_model": "Pinhole",
+      "image_size": [
+        448,
+        544
+      ],
+      "intrinsic": {
+        "fx": 125.80263241470296,
+        "fy": 125.31172991178812,
+        "cx": 180.89032134591017,
+        "cy": 220.71299746526253,
+        "k1": 0.026621846053969212,
+        "k2": -0.003522671088687294,
+        "p1": 0.0017261104859703314,
+        "p2": -0.003030031656220162,
+        "k3": 7.498583847875582e-05
+      },
+      "rms_px": 0.453,
+      "p95_px": 0.8402,
+      "num_frames": 26,
+      "usable": true,
+      "calibrated_at": "2026-12-01T20:08:34",
+      "source": "this_copy"
+    },
+    "head_right": {
+      "camera": "head_right",
+      "camera_name": "head right camera",
+      "resolution": {
+        "width": 544,
+        "height": 448
+      },
+      "camera_model": "Pinhole",
+      "image_size": [
+        448,
+        544
+      ],
+      "intrinsic": {
+        "fx": 125.00983943343361,
+        "fy": 124.4593842498618,
+        "cx": 183.84766104880103,
+        "cy": 220.99496514651506,
+        "k1": 0.03167013633813622,
+        "k2": -0.0063835183088181745,
+        "p1": 0.0038588114640595735,
+        "p2": 0.0007459053722638758,
+        "k3": 0.0002537661706284958
+      },
+      "rms_px": 0.4568,
+      "p95_px": 0.867,
+      "num_frames": 25,
+      "usable": true,
+      "calibrated_at": "2026-12-01T20:10:55",
+      "source": "this_copy"
+    }
+  },
+  "extrinsics": {
+    "head_stereo": {
+      "reference_camera": "head_left",
+      "cameras": [
+        {
+          "name": "head_left",
+          "camera_name": "head left camera",
+          "resolution": {
+            "width": 544,
+            "height": 448
+          },
+          "camera_model": "Pinhole",
+          "image_size": [
+            448,
+            544
+          ],
+          "intrinsic": {
+            "fx": 125.80263241470296,
+            "fy": 125.31172991178812,
+            "cx": 180.89032134591017,
+            "cy": 220.71299746526253,
+            "k1": 0.026621846053969212,
+            "k2": -0.003522671088687294,
+            "p1": 0.0017261104859703314,
+            "p2": -0.003030031656220162,
+            "k3": 7.498583847875582e-05
+          },
+          "rvec": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "tvec": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "name": "head_right",
+          "camera_name": "head right camera",
+          "resolution": {
+            "width": 544,
+            "height": 448
+          },
+          "camera_model": "Pinhole",
+          "image_size": [
+            448,
+            544
+          ],
+          "intrinsic": {
+            "fx": 125.00983943343361,
+            "fy": 124.4593842498618,
+            "cx": 183.84766104880103,
+            "cy": 220.99496514651506,
+            "k1": 0.03167013633813622,
+            "k2": -0.0063835183088181745,
+            "p1": 0.0038588114640595735,
+            "p2": 0.0007459053722638758,
+            "k3": 0.0002537661706284958
+          },
+          "rvec": [
+            0.007952,
+            -0.005182,
+            -0.001414
+          ],
+          "tvec": [
+            61.357236,
+            -0.130301,
+            -1.699755
+          ]
+        }
+      ],
+      "rms_px": 0.3521,
+      "p95_px": 0.6394,
+      "num_frames": 27,
+      "usable": true,
+      "calibrated_at": "2026-12-01T20:14:44",
+      "source": "this_copy"
+    }
+  },
+  "handeye": {
+    "left_arm": {
+      "camera": "left_wrist",
+      "camera_name": "left wrist camera",
+      "resolution": {
+        "width": 640,
+        "height": 480
+      },
+      "mode": "eye_in_hand",
+      "image_size": [
+        480,
+        640
+      ],
+      "reference_link": "left_wrist_yaw_link",
+      "base_link": "base_link",
+      "T_wrist_cam": [
+        [
+          0.01097540171800393,
+          -0.49749318596595726,
+          0.867398449661152,
+          0.1260495514715832
+        ],
+        [
+          -0.9996453269950176,
+          0.015590524025269281,
+          0.021590640973386144,
+          -0.008704050771397635
+        ],
+        [
+          -0.024264393133820505,
+          -0.8673277728045257,
+          -0.497145626298561,
+          0.06676641029982452
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "translation_m": [
+        0.1260495514715832,
+        -0.008704050771397635,
+        0.06676641029982452
+      ],
+      "quaternion_xyzw": [
+        -0.6108458283379071,
+        0.6127317415896263,
+        -0.34506827149064495,
+        0.36380637001182103
+      ],
+      "camera_model": "Pinhole",
+      "rms_px": 1.6626,
+      "p95_px": 2.8708,
+      "trans_rms_mm": 4.695,
+      "rot_rms_deg": 0.748,
+      "num_frames": 34,
+      "urdf": {
+        "name": "r1_d_with_dex1_1.urdf",
+        "sha256": "467ff5ff2c78ff4e89482dcf474e305accadf9aed6a7abd17bfeff904bccb877",
+        "path": "/home/unitree/newDisk/uni_calib/packaging/urdf/r1_d_description/r1_d_with_dex1_1.urdf"
+      },
+      "joint_offsets_rad": {
+        "left_shoulder_roll_joint": 0.025281380626233255,
+        "left_shoulder_yaw_joint": -0.01244053733676159,
+        "left_elbow_joint": -0.008530779296660615,
+        "left_wrist_pitch_joint": 0.019986266461526448
+      },
+      "intrinsic_calibrated_at": "2026-12-02T10:11:51",
+      "usable": true,
+      "calibrated_at": "2026-12-02T11:01:53",
+      "source": "this_copy"
+    },
+    "right_arm": {
+      "camera": "right_wrist",
+      "camera_name": "right wrist camera",
+      "resolution": {
+        "width": 640,
+        "height": 480
+      },
+      "mode": "eye_in_hand",
+      "image_size": [
+        480,
+        640
+      ],
+      "reference_link": "right_wrist_yaw_link",
+      "base_link": "base_link",
+      "T_wrist_cam": [
+        [
+          0.017835229920478035,
+          -0.5062857678512015,
+          0.8621813184272802,
+          0.12415412227624079
+        ],
+        [
+          -0.9997528685077447,
+          0.002414863996497707,
+          0.022099102751346633,
+          -0.00439228455835659
+        ],
+        [
+          -0.013270511829610976,
+          -0.8623623888500691,
+          -0.5061175790392807,
+          0.07293019583988365
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "translation_m": [
+        0.12415412227624079,
+        -0.00439228455835659,
+        0.07293019583988365
+      ],
+      "quaternion_xyzw": [
+        -0.6167531809734063,
+        0.610470558896025,
+        -0.34410475405163465,
+        0.3585151722304424
+      ],
+      "camera_model": "Pinhole",
+      "rms_px": 2.8407,
+      "p95_px": 4.9979,
+      "trans_rms_mm": 6.012,
+      "rot_rms_deg": 0.799,
+      "num_frames": 33,
+      "urdf": {
+        "name": "r1_d_with_dex1_1.urdf",
+        "sha256": "467ff5ff2c78ff4e89482dcf474e305accadf9aed6a7abd17bfeff904bccb877",
+        "path": "/home/unitree/newDisk/uni_calib/packaging/urdf/r1_d_description/r1_d_with_dex1_1.urdf"
+      },
+      "joint_offsets_rad": {
+        "right_shoulder_roll_joint": -0.029138470326303827,
+        "right_shoulder_yaw_joint": 0.010283670667331608,
+        "right_elbow_joint": -0.011335346013711164,
+        "right_wrist_roll_joint": -0.04724629384393273,
+        "right_wrist_pitch_joint": 0.018232252147942708
+      },
+      "intrinsic_calibrated_at": "2026-12-02T10:18:01",
+      "usable": true,
+      "calibrated_at": "2026-12-02T10:33:56",
+      "source": "this_copy"
+    },
+    "head": {
+      "camera": "head_left",
+      "camera_name": "head left camera",
+      "resolution": {
+        "width": 544,
+        "height": 448
+      },
+      "mode": "eye_to_hand",
+      "image_size": [
+        448,
+        544
+      ],
+      "reference_link": "head_yaw_Link",
+      "parent_link": "head_yaw_Link",
+      "base_link": "base_link",
+      "fork_link": "waist_yaw_link",
+      "head_joints": [
+        "head_pitch_joint",
+        "head_yaw_joint"
+      ],
+      "head_cameras": "stereo",
+      "T_link_cam": [
+        [
+          0.1128914544479307,
+          -0.33381207287448705,
+          0.9358552342728381,
+          0.06992546883781642
+        ],
+        [
+          -0.9931364432388403,
+          -0.008915105950934366,
+          0.11662129306772867,
+          0.026187569923458023
+        ],
+        [
+          -0.030586347011962778,
+          -0.9425974861461925,
+          -0.33252737404211113,
+          -0.026276279914803972
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "translation_m": [
+        0.06992546883781642,
+        0.026187569923458023,
+        -0.026276279914803972
+      ],
+      "quaternion_xyzw": [
+        -0.6029788417600107,
+        0.5501637968921723,
+        -0.3753319455698157,
+        0.43916084025527746
+      ],
+      "T_link_cam_right": [
+        [
+          0.11821297256999931,
+          -0.3261986497007113,
+          0.9378806608783428,
+          0.07530494788393755
+        ],
+        [
+          -0.9925056600375303,
+          -0.009370840939181274,
+          0.12183883672113296,
+          -0.03494560318332593
+        ],
+        [
+          -0.030954933526513975,
+          -0.9452547954247708,
+          -0.3248617610874569,
+          -0.027464937165087584
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "camera_model": "Pinhole",
+      "rms_px": 4.4893,
+      "p95_px": 8.1632,
+      "loo_px": 6.1579,
+      "right_eye_rms_px": 7.1941,
+      "num_frames": 28,
+      "urdf": {
+        "name": "r1_d_with_dex1_1.urdf",
+        "sha256": "467ff5ff2c78ff4e89482dcf474e305accadf9aed6a7abd17bfeff904bccb877",
+        "path": "/home/unitree/newDisk/uni_calib/packaging/urdf/r1_d_description/r1_d_with_dex1_1.urdf"
+      },
+      "joint_offsets_rad": {
+        "head_pitch_joint": -0.027804144696600874,
+        "right_shoulder_roll_joint": -0.009786133907216332,
+        "right_shoulder_yaw_joint": 0.06678630530798497,
+        "right_elbow_joint": -0.015424606625772469,
+        "right_wrist_roll_joint": 0.05476621002435632,
+        "right_wrist_pitch_joint": 0.09585383599213398,
+        "left_shoulder_pitch_joint": -0.060269061614501476,
+        "left_shoulder_roll_joint": 0.0317471012270931,
+        "left_shoulder_yaw_joint": -0.03385755621225516,
+        "left_elbow_joint": 0.01702323185323116,
+        "left_wrist_roll_joint": 0.048341798652615675,
+        "left_wrist_pitch_joint": 0.016703868875056354
+      },
+      "board_in_wrist": {
+        "right": {
+          "wrist_link": "right_wrist_yaw_link",
+          "T_wrist_board": [
+            [
+              -0.04096567343112789,
+              0.9979109765292675,
+              0.049954944927778286,
+              0.18406439796425877
+            ],
+            [
+              0.9696968959908103,
+              0.05175991856248696,
+              -0.2387652418929353,
+              -0.030084094737421345
+            ],
+            [
+              -0.24085211957988117,
+              0.038659976109768304,
+              -0.9697915563362421,
+              0.04854411127192197
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "left": {
+          "wrist_link": "left_wrist_yaw_link",
+          "T_wrist_board": [
+            [
+              0.018846101191676845,
+              -0.9910358143345749,
+              0.13226049741354545,
+              0.24034429655561956
+            ],
+            [
+              -0.9996891601879611,
+              -0.020837511592582403,
+              -0.013688722121427944,
+              0.02286233220161299
+            ],
+            [
+              0.016321993522904497,
+              -0.13196140654310412,
+              -0.9911204668003804,
+              0.05796343870751822
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ]
+        }
+      },
+      "camera_source": "robot",
+      "intrinsic_calibrated_at": "2026-12-01T20:08:34",
+      "stereo_calibrated_at": "2026-12-01T20:14:44",
+      "usable": true,
+      "calibrated_at": "2026-12-02T11:25:54",
+      "source": "this_copy"
+    }
+  },
+  "notes": {
+    "intrinsics": "camera_model Pinhole: OpenCV pinhole model, distortion k1, k2, p1, p2, k3; camera_model Fisheye: fisheye KB model (Kannala-Brandt KB4, same as OpenCV cv2.fisheye), theta_d = theta * (1 + k1*theta^2 + k2*theta^4 + k3*theta^6 + k4*theta^8); fx/fy/cx/cy in pixels, image_size is [height, width]; camera / camera_name name the camera (left_wrist = left wrist camera, right_wrist = right wrist camera), resolution is the image width x height used for calibration",
+    "extrinsics": "head_stereo: cameras[].rvec/tvec is the rigid transform from camera to the reference camera, p_ref = R(rvec) * p_cam + tvec, tvec in mm",
+    "handeye": "left_arm / right_arm: eye-in-hand; T_wrist_cam is the 4x4 rigid transform from the wrist camera to reference_link (the wrist), p_wrist = T_wrist_cam * p_cam, translation in m; translation_m / quaternion_xyzw express the same transform; rms_px / p95_px are the hand-eye reprojection errors, trans_rms_mm / rot_rms_deg the board-pose consistency errors; if joint_offsets_rad is not empty, T_wrist_cam was solved with joint zero-offset correction: forward kinematics must use actual joint angle = reading + offset. head: eye-to-hand (head stereo camera, boards held by the hands); T_link_cam is the 4x4 rigid transform from the left head camera (optical frame) to reference_link (the URDF link the camera is mounted on; parent_link holds the same name), p_link = T_link_cam * p_cam, translation in m; T_link_cam_right is the same for the right camera (T_link_cam combined with the stereo extrinsics; absent for a monocular head, head_cameras = mono, whose single camera is stored as head_left). Camera pose in the robot base: T_base_cam(q) = FK(base -> parent_link, q) * T_link_cam, with q the current joint readings (lift / waist / head joints between the base and parent_link); head_joints lists the movable joints between the arm/head fork link and parent_link (empty for a fixed head). joint_offsets_rad as above (actual joint angle = reading + offset). board_in_wrist is the pose of each hand-held board in its wrist link, a by-product only valid for that mounting"
+  }
+}

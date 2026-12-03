@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
 import secrets
 import socket
@@ -42,9 +43,10 @@ def ok(data=None, **kw):
                              dumps=functools.partial(__import__("json").dumps, ensure_ascii=False, default=str))
 
 
-def err(msg, status=400, code="INVALID_ARGUMENT", request_id=None):
-    return web.json_response({"ok": False, "error": str(msg), "code": code, "request_id": request_id},
-                             status=status, dumps=functools.partial(__import__("json").dumps, ensure_ascii=False))
+def err(msg, status=400, code="INVALID_ARGUMENT", request_id=None, details=None):
+    return web.json_response({"ok": False, "error": str(msg), "code": code, "request_id": request_id,
+                              **({"details": details} if details else {})},
+                             status=status, dumps=functools.partial(__import__("json").dumps, ensure_ascii=False, default=str))
 
 
 def api(fn):
@@ -71,7 +73,7 @@ def api(fn):
                 import traceback
 
                 traceback.print_exc()
-            return err(msg, status, code, rid)
+            return err(msg, status, code, rid, getattr(e, "details", None))
 
     return wrapper
 
@@ -128,7 +130,7 @@ def get_settings(request, body):
 
 @api
 def post_settings(request, body):
-    allowed = {"launch", "real", "agent", "python"}
+    allowed = {"launch", "real", "agent"}
     return update_settings({k: v for k, v in body.items() if k in allowed})
 
 
@@ -149,6 +151,21 @@ def sim_stop(request, body):
 
 
 @api
+def sim_port_check(request, body):
+    """Occupied simulator ports (image server, camera streams, simulation API) and who holds them."""
+    return {"port_conflict": S.sim.port_check(body.get("options") or {})}
+
+
+@api
+def sim_port_kill(request, body):
+    """Terminate a leftover image server that blocks a simulator port (nothing else is terminated)."""
+    from launcher import ports
+
+    r = ports.kill_orphan(int(body["pid"]), S.sim.api_port(body.get("options") or {}))
+    return {**r, "port_conflict": S.sim.port_check(body.get("options") or {})}
+
+
+@api
 def sim_stop_external(request, body):
     from launcher.sim import stop_external
 
@@ -157,6 +174,7 @@ def sim_stop_external(request, body):
 
 SIM_API_UI = {"get_status", "get_state", "pause", "resume", "set_mode", "step", "reset", "clear_joint_targets",
               "get_episode", "manifest"}
+SIM_API_QUICK = {"get_status", "get_state", "get_episode", "manifest"}
 
 
 @api
@@ -166,7 +184,10 @@ def sim_control(request, body):
     if cmd not in SIM_API_UI:
         raise ValueError(f"命令不允许: {cmd}")
     args = {k: v for k, v in (body.get("args") or {}).items()}
-    return S.sim.sim_api().call(cmd, timeout=float(args.pop("timeout", 60.0)), **args)
+    # the UI polls get_state every second: a short timeout, so a simulator that is shutting down does not keep the
+    # API client (and with it the next start) blocked for a minute
+    default = 5.0 if cmd in SIM_API_QUICK else 60.0
+    return S.sim.sim_api().call(cmd, timeout=float(args.pop("timeout", default)), **args)
 
 
 @api
@@ -243,6 +264,11 @@ def task_generate(request, body):
 
 
 @api
+def task_topview(request, body):
+    return task_builder.topview(S.jobs, body)
+
+
+@api
 def task_scenes(request, body):
     return task_builder.list_scenes()
 
@@ -270,8 +296,11 @@ def dds_connect(request, body):
     robot = body.get("robot")
     if robot not in catalog.robot_types():
         raise ValueError("请选择机器人")
+    if robot not in P.CALIB_ROBOTS:
+        raise ValueError(f"真机校准目前只支持 {', '.join(P.get_robot(r)['label'] for r in P.CALIB_ROBOTS)}")
     iface = body.get("real_iface") or ""
-    st = S.link.connect(robot, body.get("end_effector") or "", real_iface=iface, gear=body.get("gear") or "low")
+    st = S.link.connect(robot, body.get("end_effector") or "", real_iface=iface, gear=body.get("gear") or P.DEFAULT_GEAR,
+                        sim_iface=S.sim.dds_iface())
     update_settings({"real": {"interface": iface, "robot": robot, "end_effector": body.get("end_effector") or "",
                               "image_host": body.get("image_host", load_settings()["real"].get("image_host", ""))}})
     return {k: v for k, v in st.items() if k != "snapshot"}
@@ -301,37 +330,163 @@ def dds_cmd(request, body):
     return {"cmd": cmd}
 
 
-@api
-def calib_excitation(request, body):
-    return calib.excitation(body.get("axis", "linear"), float(body.get("amplitude", 0.2)), int(body.get("repeats", 1)))
+ARM_CHECKLIST = {  # every item must be confirmed before each run on the real robot
+    "area": "机器人周围安全半径内无人、无障碍物（桌子等已移开）",
+    "estop": "遥控器 / 急停在手边，有人专门看护，随时可以按急停",
+    "others_off": "已关闭 unirobot、xr_teleoperate、键盘工具等所有会控制手臂的程序",
+    "debug_mode": "机器人处于调试模式（手臂不受厂商运控控制，自然下垂），机器人站稳 / 底盘不动",
+    "hand": "末端执行器（夹爪 / 灵巧手）与连接时选择的一致，激励中保持固定姿态，手里没有拿任何东西（多出的质量会被当成关节偏差）",
+}
+
+
+def _arm_start(robot: str, side: str):
+    """(measured commanded joints, lift height) of a side when its rt/lowstate is fresh, else (None, None): the plan
+    then starts from the typical hanging pose at the preview lift height."""
+    from launcher import arm_excite as AE
+
+    sd = ((S.link.snapshot or {}).get("sides") or {}).get(side, {}) if S.link.connected else {}
+    q = (sd.get("lowstate") or {}).get("q") or []
+    slots = AE.motors(robot)["slots"]
+    if len(q) <= max(slots):
+        return None, None
+    return [q[i] for i in slots], (sd.get("base") or {}).get("height")
 
 
 @api
-def calib_excite(request, body):
-    """Excitation sequence to the targets, recorded (recording stops by itself at the end)."""
-    targets = body.get("targets") or ["sim"]
-    if "real" in targets and not body.get("confirm_real"):
-        raise PermissionError("请先勾选安全确认")
-    seq = calib.excitation(body.get("axis", "linear"), float(body.get("amplitude", 0.2)), int(body.get("repeats", 1)))
+def calib_sim_start(request, body):
+    """Start the empty calibration environment of the robot (tasks/calib_tasks; hidden from the task list), with the
+    launch options of the launch page but without cameras, the lift at the real robot's measured height."""
+    cfg = S.link.config or {}
+    robot = body.get("robot") or cfg.get("robot")
+    ee = body.get("end_effector") if "end_effector" in body else cfg.get("end_effector")
+    if robot not in P.CALIB_ROBOTS:
+        raise ValueError("校准空场景只支持 G1-D / R1-A7-D / H2-D")
+    task = catalog.calib_task(robot, ee or None)
+    if task is None:
+        raise ValueError(f"没有 {robot} 的校准空场景任务（tasks/calib_tasks）")
+    st = S.sim.status()
+    if st["running"]:
+        if st["task"] == task["id"]:
+            return {"sim": st, "task": task["id"], "lift": None, "already": True}
+        raise RuntimeError(f"仿真正在运行 {st['task']}，请先停止")
+    lift = None
+    real = ((S.link.snapshot or {}).get("sides") or {}).get("real") or {} if S.link.connected else {}
+    if (real.get("base") or {}).get("height") is not None:
+        lift = float(real["base"]["height"])
+    opts = {k: v for k, v in (load_settings().get("launch") or {}).items()
+            if k not in ("file_path", "generate_data_dir", "rerun_log", "modify_light", "modify_camera", "extra_args")}
+    opts.update(mode="teleop", cameras=[], calib_lift=lift)
+    return {"sim": S.sim.start(task["id"], opts, remember=False), "task": task["id"], "lift": lift}
+
+
+@api
+def calib_arm_plan(request, body):
+    """Animation / summary of the arm excitation plan (before connecting: from the typical hanging pose)."""
+    from launcher import arm_excite as AE
+
+    robot = body.get("robot") or (S.link.config or {}).get("robot")
+    if robot not in AE.ROBOTS:
+        raise ValueError("手臂激励只支持 G1-D / R1-A7-D / H2-D")
+    ee = AE.end_effector(robot, body.get("end_effector") if "end_effector" in body else (S.link.config or {}).get("end_effector"))
+    start, lift, side = None, None, None
+    if S.link.connected and (S.link.config or {}).get("robot") == robot:
+        side = "real"
+        start, lift = _arm_start(robot, side)
+    scale, joints = float(body.get("scale") or 0.5), body.get("joints")
+    warning = None
+    try:
+        plan = AE.make_plan(robot, start, scale, joints, lift=lift, ee=ee)
+    except AE.CollisionError as e:  # e.g. the R1-A7-D lift too low: show the plan at the recommended lift height
+        rec = AE.ROBOTS[robot]["lift"]["preview"]
+        warning = (f"按{'真机' if side == 'real' else '仿真'}当前姿态（升降 {lift if lift is not None else '?'} m）无法安全执行：{e}。"
+                   f"下面是从典型姿态（手臂自然下垂、腰部回正、升降 {rec} m）开始时的动作，请先调整机器人姿态")
+        start, lift = None, None
+        plan = AE.make_plan(robot, None, scale, joints, ee=ee)
+    out = AE.preview(robot, plan, fps=float(body.get("fps") or 20.0))
+    out["start_source"] = "measured" if start is not None else "typical"
+    out["warning"] = warning
+    out["checklist"] = ARM_CHECKLIST
+    return out
+
+
+@api
+def calib_arm_model(request, body):
+    """3D model of a robot for the browser (URDF joints + simplified visual meshes, launcher/urdf_model.py)."""
+    from launcher import arm_excite as AE
+    from launcher import urdf_model
+
+    robot = body.get("robot")
+    if robot not in AE.ROBOTS:
+        raise ValueError("只支持 G1-D / R1-A7-D / H2-D")
+    return urdf_model.cached(AE.urdf_path(robot, body.get("end_effector")))
+
+
+@api
+def calib_arm_excite(request, body):
+    """Arm excitation of the real robot (recorded; the recording stops by itself)."""
+    from launcher import arm_excite as AE
+
+    robot = (S.link.config or {}).get("robot")
+    if not S.link.connected or robot not in AE.ROBOTS:
+        raise ValueError("先连接 G1-D / R1-A7-D / H2-D")
+    # the real robot only: its parameters are identified against the URDF model; the simulator is checked afterwards
+    # with "replay into the simulator" of the recording (the same commands)
+    if not (S.link.config or {}).get("real_iface"):
+        raise ValueError("未连接真机：请选择连接真机的网卡后重新连接")
+    targets = ["real"]
+    dry = bool(body.get("dry_run"))
+    if not body.get("confirm_real"):
+        raise PermissionError("向真机发送手臂命令需要确认")
+    if not dry:
+        missing = [v for k, v in ARM_CHECKLIST.items() if not (body.get("checklist") or {}).get(k)]
+        if missing:
+            raise PermissionError("请逐项确认安全检查：" + "；".join(missing))
     meta = None
     if body.get("record", True):
-        mode = "excite_real" if "real" in targets else "excite_sim"
-        meta = S.link.start_recording(body.get("label") or f"excite-{body.get('axis', 'linear')}", mode,
-                                      notes=f"axis {body.get('axis')}, amplitude {body.get('amplitude')}, targets {targets}")
-    try:
-        S.link.call("base_sequence", targets=targets, segments=seq["segments"], confirm_real=bool(body.get("confirm_real")),
-                    name="excite")
+        mode = "arm_excite_real" + ("_dry" if dry else "")
+        meta = S.link.start_recording(body.get("label") or "arm-excite", mode,
+                                      notes=f"arm excitation, scale {body.get('scale')}, joints {body.get('joints')}, targets {targets}")
+    try:  # the worker answers after its quick checks (planning runs inside the activity)
+        S.link.call("arm_excite", timeout=20.0, targets=targets, confirm_real=bool(body.get("confirm_real")), dry_run=dry,
+                    scale=float(body.get("scale") or 0.5), joints=body.get("joints"))
     except Exception:
+        # never leave a run behind that the page believes failed (e.g. a reply timeout): stop it, then the recording
+        try:
+            S.link.call("stop_activity", name="arm_excite")
+        except Exception:
+            pass
         if meta:
             S.link.stop_recording()
         raise
     if meta:
-        asyncio.run_coroutine_threadsafe(_stop_recording_after("excite", meta["id"]), LOOP)
-    return {"sequence": seq, "recording": meta}
+        asyncio.run_coroutine_threadsafe(_stop_recording_after("arm_excite", meta["id"]), LOOP)
+    return {"recording": meta}
+
+
+@api
+def calib_motion_release(request, body):
+    """Put the connected real robot into debug mode (release its vendor motion service, e.g. R1-A7-D "ai")."""
+    from launcher import arm_excite as AE
+    from launcher import motion_service
+
+    cfg = S.link.config or {}
+    robot = cfg.get("robot")
+    if robot not in AE.ROBOTS or not cfg.get("real_iface"):
+        raise ValueError("先连接真机（G1-D / R1-A7-D / H2-D）")
+    service = AE.ROBOTS[robot]["motion_service"]
+    if not service:
+        return {"before": "", "released": False, "note": f"{AE.ROBOTS[robot]['label']} 不需要释放运控服务"}
+    if not body.get("confirm"):
+        raise PermissionError("进入调试模式前需要确认（手臂可能卸力下垂）")
+    return motion_service.release(service, cfg["real_iface"])
 
 
 async def _stop_recording_after(activity: str, rid: str):
-    await asyncio.sleep(1.0)
+    """Stop the recording ``rid`` once ``activity`` has run and ended (it may take a while to show up in the
+    snapshots: up to 15 s)."""
+    t0 = time.time()
+    while S.link.connected and time.time() - t0 < 15.0 and activity not in ((S.link.snapshot or {}).get("activities") or {}):
+        await asyncio.sleep(0.2)
     while S.link.connected and activity in ((S.link.snapshot or {}).get("activities") or {}):
         await asyncio.sleep(0.3)
     await asyncio.sleep(1.5)  # response settles
@@ -369,18 +524,47 @@ def calib_delete(request, body):
 
 @api
 def calib_replay(request, body):
+    """Replay the recorded real commands into the simulator (and record its response). Without a running simulator
+    the empty calibration environment of the robot is started first (tasks/calib_tasks), the replay follows once it
+    publishes its state."""
     rid = body["id"]
     meta = read_meta(rid)
     if meta is None:
         raise KeyError("录制不存在")
     cfg = S.link.config or {}
     if not S.link.connected or cfg.get("robot") != meta["robot"]:
-        raise RuntimeError(f"请先连接 {P.get_robot(meta['robot'])['label']}（仿真需在运行中）")
+        raise RuntimeError(f"请先连接 {P.get_robot(meta['robot'])['label']}")
+    reset, speed = bool(body.get("reset", True)), float(body.get("speed", 1.0))
     sim_task = ((S.link.snapshot or {}).get("sides", {}).get("sim") or {}).get("task")
-    if not sim_task:
-        raise RuntimeError("仿真没有在运行（未收到 rt/sim_state）")
-    S.link.call("replay", dir=rec_dir(rid), reset=bool(body.get("reset", True)), speed=float(body.get("speed", 1.0)))
-    return {"replaying": rid, "sim_task": sim_task}
+    if sim_task:
+        S.link.call("replay", dir=rec_dir(rid), reset=reset, speed=speed)
+        return {"replaying": rid, "sim_task": sim_task}
+    st = S.sim.status()
+    if st["running"] and not str(st["task"] or "").startswith("Isaac-Calib-"):
+        raise RuntimeError(f"仿真 {st['task']} 正在启动或没有响应，请稍候，或先在启动页停止它")
+    if not st["running"]:
+        r = calib_sim_start.__wrapped__(request, {"robot": meta["robot"],
+                                                  "end_effector": meta.get("end_effector") or cfg.get("end_effector")})
+        st = r["sim"]
+    asyncio.run_coroutine_threadsafe(_replay_when_ready(rid, reset, speed), LOOP)
+    return {"replaying": rid, "starting": st.get("task")}
+
+
+async def _replay_when_ready(rid: str, reset: bool, speed: float):
+    """Start the replay once the simulator publishes its state (it takes ~1-3 min to start)."""
+    t0 = time.time()
+    while time.time() - t0 < 600:
+        await asyncio.sleep(2.0)
+        if not S.link.connected or not S.sim.status()["running"]:
+            return
+        sim = ((S.link.snapshot or {}).get("sides") or {}).get("sim") or {}
+        if sim.get("task") and sim.get("lowstate"):
+            await asyncio.sleep(3.0)  # let it settle
+            try:
+                await asyncio.to_thread(S.link.call, "replay", dir=rec_dir(rid), reset=reset, speed=speed)
+            except Exception as e:  # noqa: BLE001
+                print(f"[calib] replay of {rid} failed: {e}", flush=True)
+            return
 
 
 @api
@@ -428,9 +612,13 @@ def agent_call(request, body):
 def agent_info(request, body):
     py = load_settings()["python"]
     mcp = os.path.join(REPO, "launcher", "mcp_server.py")
+    # TOML basic strings take JSON escapes, so json.dumps quotes the paths safely
+    toml = f"[mcp_servers.unitree-sim]\ncommand = {json.dumps(py)}\nargs = [{json.dumps(mcp)}]"
     return {"python": py, "mcp_server": mcp, "url": BASE_URL,
-            "claude_cmd": f"claude mcp add unitree-sim -- {py} {mcp} --url {BASE_URL}",
-            "json_config": {"mcpServers": {"unitree-sim": {"command": py, "args": [mcp, "--url", BASE_URL]}}},
+            "claude_cmd": f"claude mcp add unitree-sim -- {py} {mcp}",
+            "codex_cmd": f"codex mcp add unitree-sim -- {py} {mcp}",
+            "codex_toml": toml,
+            "json_config": {"mcpServers": {"unitree-sim": {"command": py, "args": [mcp]}}},
             "domains": {"sim": SIM_DOMAIN, "real": REAL_DOMAIN}}
 
 
@@ -455,7 +643,7 @@ async def auth(request, handler):
 async def index(request):
     """index.html with versioned asset URLs (a browser never keeps an outdated app.js / style.css)."""
     html = open(os.path.join(WEB_DIR, "index.html"), encoding="utf-8").read()
-    for name in ("app.js", "style.css"):
+    for name in ("app.js", "i18n.js", "style.css", "arm3d.js"):
         v = int(os.path.getmtime(os.path.join(WEB_DIR, name)))
         html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
@@ -469,6 +657,8 @@ def make_app(token: str | None = None, base_url: str = BASE_URL) -> web.Applicat
     r.add_get("/", index)
     r.add_static("/static/", WEB_DIR, append_version=False)
     r.add_static("/img/", os.path.join(REPO, "img"))
+    os.makedirs(task_builder.TOPVIEW_DIR, exist_ok=True)
+    r.add_static("/topview/", task_builder.TOPVIEW_DIR)
     r.add_get("/api/catalog", get_catalog)
     r.add_get("/api/settings", get_settings)
     r.add_post("/api/settings", post_settings)
@@ -478,6 +668,8 @@ def make_app(token: str | None = None, base_url: str = BASE_URL) -> web.Applicat
     r.add_post("/api/sim/stop", sim_stop)
     r.add_get("/api/sim/log", sim_log)
     r.add_post("/api/sim/stop_external", sim_stop_external)
+    r.add_post("/api/sim/port_check", sim_port_check)
+    r.add_post("/api/sim/port_kill", sim_port_kill)
     r.add_post("/api/sim/control", sim_control)
     r.add_get("/api/camera", camera_image)
     r.add_get("/api/fs", fs_list)
@@ -485,6 +677,7 @@ def make_app(token: str | None = None, base_url: str = BASE_URL) -> web.Applicat
     r.add_post("/api/task/analyze", task_analyze)
     r.add_post("/api/task/generate", task_generate)
     r.add_get("/api/task/scenes", task_scenes)
+    r.add_post("/api/task/topview", task_topview)
     r.add_post("/api/task/override", task_override)
     r.add_post("/api/task/registry/refresh", task_registry_refresh)
     r.add_get("/api/job/{id}/log", job_log)
@@ -492,8 +685,11 @@ def make_app(token: str | None = None, base_url: str = BASE_URL) -> web.Applicat
     r.add_post("/api/dds/connect", dds_connect)
     r.add_post("/api/dds/disconnect", dds_disconnect)
     r.add_post("/api/dds/cmd", dds_cmd)
-    r.add_post("/api/calib/excitation", calib_excitation)
-    r.add_post("/api/calib/excite", calib_excite)
+    r.add_post("/api/calib/sim_start", calib_sim_start)
+    r.add_post("/api/calib/arm_plan", calib_arm_plan)
+    r.add_post("/api/calib/arm_excite", calib_arm_excite)
+    r.add_post("/api/calib/arm_model", calib_arm_model)
+    r.add_post("/api/calib/motion_release", calib_motion_release)
     r.add_post("/api/calib/record/start", calib_record_start)
     r.add_post("/api/calib/record/stop", calib_record_stop)
     r.add_get("/api/calib/recordings", calib_recordings)

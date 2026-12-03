@@ -37,6 +37,33 @@ class AxisResponse:
 
 
 @dataclass(frozen=True)
+class JointSysID:
+    """What a real arm / waist joint has on top of the simulated one (identified with the launcher's arm excitation,
+    launcher/arm_fit.py; real minus simulator). Applied by the wheeled robots' action provider."""
+
+    delay: float = 0.0  # [s] extra command delay
+    armature: float = 0.0  # [kg m^2] rotor inertia (PhysX joint armature)
+    viscous: float = 0.0  # [N m s/rad] viscous friction (PhysX joint friction)
+    coulomb: float = 0.0  # [N m] Coulomb (dynamic) friction while moving (PhysX dynamic joint friction)
+    static: Optional[float] = None  # [N m] static friction at rest (PhysX static joint friction); None: = coulomb
+    bias: float = 0.0  # [N m] constant torque the real joint needs on top (gravity independent)
+    gravity_scale: float = 0.0  # real gravity torque = (1 + gravity_scale) x the model's
+
+
+@dataclass(frozen=True)
+class WaistPitchSysID:
+    """Friction of a waist pitch transmission whose friction grows with the load (worm / screw drive, G1-D):
+    Coulomb friction = coulomb + coulomb_load x |gravity torque of the upper body| (static = dynamic, PhysX joint
+    friction, updated with the pose), plus viscous friction and a constant bias torque the joint needs on top."""
+
+    coulomb: float = 0.0  # [N m] at no load
+    coulomb_load: float = 0.0  # [-] per N m of gravity torque at the joint
+    viscous: float = 0.0  # [N m s/rad]
+    bias: float = 0.0  # [N m] constant torque on top of the model's gravity (sign of the joint axis)
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class MobileBaseSysID:
     robot: str
     identified: bool  # False: nominal values, not measured on the real robot
@@ -48,3 +75,28 @@ class MobileBaseSysID:
     odom_latency: float = 0.0  # [s] published base state lags the motion by this
     state_rate: Optional[float] = None  # [Hz] publish rate of the base state topics; None: DDS default
     source: str = ""  # how / when the values were obtained
+    joints: dict = field(default_factory=dict)  # arm / waist joint name -> JointSysID (empty: the joints as modelled)
+    joints_source: str = ""  # how / when the joint values were obtained
+    waist_pitch: Optional[WaistPitchSysID] = None  # waist pitch transmission friction (None: frictionless)
+
+
+# ------------------------------------------------------------------------------------------------ on / off switch
+# UNITREE_SIM_ALIGN=0 (launcher option "真机对齐参数"): the simulator without the identified real-robot behaviour -
+# the base / lift follow the command at once (no dead time, no acceleration limits, no lag, no state latency) and
+# the arm / waist joints are the modelled ones (no extra armature, friction, bias, gravity scale, command delay).
+# Kept, since they define what a command means or how the interface behaves: the command timeout, the lift speed of a
+# full command, the state publish rate (and the robot's speed gears). The arms' gravity load (arm_gravity.py) is
+# physics, not identification, and stays.
+import os as _os  # noqa: E402
+from dataclasses import replace as _replace  # noqa: E402
+
+ALIGN = _os.environ.get("UNITREE_SIM_ALIGN", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def selected(sysid: MobileBaseSysID) -> MobileBaseSysID:
+    """``sysid`` when the real-robot alignment is on (default), else its ideal counterpart."""
+    if ALIGN:
+        return sysid
+    return _replace(sysid, linear=AxisResponse(), angular=AxisResponse(), lift=AxisResponse(), odom_latency=0.0,
+                    joints={}, joints_source="", waist_pitch=None, identified=False,
+                    source="real-robot alignment off (UNITREE_SIM_ALIGN=0): ideal response")

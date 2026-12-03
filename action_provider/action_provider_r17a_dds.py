@@ -86,6 +86,9 @@ class R17ADDSActionProvider(ActionProvider):
         if self._torque_hands:
             self._torque_hands.reset()
 
+    def reset(self):
+        self._last_episode_step = None  # the next step starts from the default pose again (_reset_targets)
+
     def get_action(self, env) -> Optional[torch.Tensor]:
         try:
             step = int(env.episode_length_buf[0])

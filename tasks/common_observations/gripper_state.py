@@ -133,6 +133,21 @@ def get_robot_gipper_joint_states(
         vel_buf.copy_(torch.gather(joint_vel, 1, idx_batch))
         torque_buf.copy_(torch.gather(joint_torque, 1, idx_batch))
 
+    # one motor moves both fingers of a Dex1: report the mean of the two finger joints (one finger alone reads a wrong
+    # opening when the object is off centre and pushes that finger back; see g1d_state._gather_dex1)
+    if "partner_idx" not in _obs_cache or _obs_cache.get("partner_dev") != device:
+        names = list(env.scene["robot"].data.joint_names)
+        partner = []
+        for i in idx_t.tolist():
+            n2 = names[i].replace("Joint1_1", "Joint2_1") if i < len(names) else ""
+            partner.append(names.index(n2) if n2 in names and n2 != names[i] else i)
+        _obs_cache["partner_idx"] = torch.tensor(partner, dtype=torch.long, device=device)
+        _obs_cache["partner_dev"] = device
+    pidx = _obs_cache["partner_idx"]
+    pos_buf.add_(joint_pos.index_select(1, pidx)).mul_(0.5)
+    vel_buf.add_(joint_vel.index_select(1, pidx)).mul_(0.5)
+    torque_buf.add_(joint_torque.index_select(1, pidx)).mul_(0.5)
+
     # publish to DDS (only publish the data of the first environment)
     if enable_dds and len(pos_buf) > 0:
         try:

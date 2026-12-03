@@ -5,6 +5,8 @@ G1 robot DDS communication class
 Handle the state publishing and command receiving of the G1 robot
 """
 
+import time
+
 import numpy as np
 from typing import Any, Dict, Optional
 # from dds.dds_base import BaseDDSNode, node_manager
@@ -104,7 +106,9 @@ class G1RobotDDS(DDSObject):
 
                 imu_state.gyroscope[:] = imu_array[10:13]
 
-            self.low_state.tick += 1
+            # simulation time [ms] when the state carries it (G1-D / R1-A7-D / H2-D), else a publish counter
+            sim_tick = data.get("tick")
+            self.low_state.tick = (int(sim_tick) & 0xFFFFFFFF) if sim_tick is not None else self.low_state.tick + 1
             self.low_state.crc = self.crc.Crc(self.low_state)
             self.publisher.Write(self.low_state)
 
@@ -137,6 +141,7 @@ class G1RobotDDS(DDSObject):
             # extract the command data
             num_cmd_motors = len(msg.motor_cmd)
             cmd_data = {
+                "recv_time": time.time(),  # see discard_commands()
                 "mode_pr": int(msg.mode_pr),
                 "mode_machine": int(msg.mode_machine),
                 "motor_cmd": {
@@ -162,10 +167,22 @@ class G1RobotDDS(DDSObject):
             Dict: the robot control command, return None if there is no new command
         """
         if self.output_shm:
-            return self.output_shm.read_data()
+            data = self.output_shm.read_data()
+            if data and float(data.get("recv_time", 0.0)) < getattr(self, "_valid_after", 0.0):
+                return None  # received before the last reset: see discard_commands()
+            return data
         return None
+
+    def discard_commands(self) -> None:
+        """Forget the command received so far: get_robot_command() returns None until a new rt/lowcmd arrives.
+
+        Called when the environment is reset. The last rt/lowcmd stays in the shared memory when nobody publishes any
+        more; applied after a reset it drives the robot from its default pose straight back to the pose of before the
+        reset, through whatever is in between (Make-Sandwich 2026-11-27: the arm swung back and threw a plate 1.4 m).
+        A program that still publishes (teleoperation, a held move_ee goal) is not affected: its next message counts."""
+        self._valid_after = time.time()
     
-    def write_robot_state(self, joint_positions, joint_velocities, joint_torques, imu_data):
+    def write_robot_state(self, joint_positions, joint_velocities, joint_torques, imu_data, tick=None):
         """Write the robot state to the shared memory
         
         Args:
@@ -183,6 +200,8 @@ class G1RobotDDS(DDSObject):
                 "joint_torques": joint_torques.tolist() if hasattr(joint_torques, 'tolist') else joint_torques,
                 "imu_data": imu_data.tolist() if hasattr(imu_data, 'tolist') else imu_data
             }
+            if tick is not None:  # simulation time [ms] (rt/lowstate tick)
+                state_data["tick"] = int(tick)
             self.input_shm.write_data(state_data)
         except Exception as e:
             print(f"g1_robot_dds [{self.node_name}] Error writing robot state: {e}")

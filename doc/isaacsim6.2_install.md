@@ -16,8 +16,11 @@ sudo apt install cmake build-essential openssl git-lfs unzip libturbojpeg
 ```bash
 conda create -n unitree_sim_env python=3.12
 conda activate unitree_sim_env
+conda install -y -c conda-forge libstdcxx-ng
 pip install --upgrade pip
 ```
+
+`libstdcxx-ng` provides a recent `libstdc++.so.6` (see FAQ 1); install it before any pip package, it is the only conda package of the environment. Do **not** install pinocchio with conda: it comes from pip (package `pin`, installed with Isaac Lab), and the conda package pulls conda numpy / scipy into the pip environment.
 
 ### 3. Install PyTorch
 
@@ -53,15 +56,7 @@ Check the installation:
 ./isaaclab.sh -p scripts/tutorials/00_sim/create_empty.py
 ```
 
-### 6. conda-forge packages
-
-```bash
-conda install -c conda-forge libstdcxx-ng
-```
-
-`libstdcxx-ng` provides a recent `libstdc++.so.6` (see FAQ 1). Do **not** install pinocchio with conda: it comes from pip (package `pin`, installed with Isaac Lab), and the conda package pulls conda numpy / scipy into the pip environment.
-
-### 7. Build CycloneDDS and install unitree_sdk2_python
+### 6. Build CycloneDDS and install unitree_sdk2_python
 
 ```bash
 cd ..
@@ -78,7 +73,7 @@ cd unitree_sdk2_python
 pip install -e .
 ```
 
-### 8. Project requirements and the image server
+### 7. Project requirements and the image server
 
 ```bash
 cd ../unitree_sim_isaaclab
@@ -99,13 +94,13 @@ openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -subj "/CN=unitree-sim" \
     -keyout ~/.config/teleimager/key.pem -out ~/.config/teleimager/cert.pem
 ```
 
-### 9. Assets
+### 8. Assets
 
 ```bash
 bash fetch_assets.sh
 ```
 
-### 10. Run
+### 9. Run
 
 ```bash
 python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-G129-Dex1-Joint --enable_dex1_dds --robot_type g129
@@ -123,14 +118,14 @@ Solution: `conda install -c conda-forge libstdcxx-ng`
 
 **2. `Could not locate cyclonedds` when installing unitree_sdk2_python**
 
-Build CycloneDDS as in step 7 and set `CYCLONEDDS_HOME` before `pip install -e .`. See the [unitree_sdk2_python FAQ](https://github.com/unitreerobotics/unitree_sdk2_python?tab=readme-ov-file#faq).
+Build CycloneDDS as in step 6 and set `CYCLONEDDS_HOME` before `pip install -e .`. See the [unitree_sdk2_python FAQ](https://github.com/unitreerobotics/unitree_sdk2_python?tab=readme-ov-file#faq).
 
 **3. The image server reports `Address already in use`**
 
 Another program holds one of the ports 55555–55557 / 60001–60003 (ephemeral ports can be taken by any client connection). Reserve them:
 
 ```bash
-sudo sysctl -w net.ipv4.ip_local_reserved_ports=55555-55557,60001-60003
+sudo sysctl -w net.ipv4.ip_local_reserved_ports=55555-55557,55570,60000-60003
 ```
 
 **4. Isaac Sim 5.1 or older**

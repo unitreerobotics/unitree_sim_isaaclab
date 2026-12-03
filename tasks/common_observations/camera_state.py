@@ -74,9 +74,13 @@ def get_camera_image(
 
     scene_id = id(env.scene)
     if _camera_cache['last_scene_id'] != scene_id:
-        keys = list(env.scene.keys())
+        # camera SENSORS only: sim_main turns the cameras not in --camera_include into viewport-only USD cameras
+        # (plain scene assets), e.g. all of them with --camera_include none
+        from isaaclab.sensors import SensorBase
+
+        keys = [name for name in env.scene.keys() if "camera" in name.lower() and isinstance(env.scene[name], SensorBase)]
         _camera_cache['camera_keys'] = keys
-        _camera_cache['available_cameras'] = [name for name in keys if "camera" in name.lower()]
+        _camera_cache['available_cameras'] = keys
         _camera_cache['last_scene_id'] = scene_id
         _camera_cache['last_frame'] = None
     camera_keys = _camera_cache['camera_keys']

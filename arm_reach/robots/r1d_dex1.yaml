@@ -1,0 +1,237 @@
+# R1-A7-D (R1-D) + Dex1. URDF: unitree_sim_isaaclab r1_d_with_dex1_1.urdf (bundled), virtual waist pitch (none on the
+# robot). Arm spheres / body boxes: tools/fit_collision.py; Dex1 spheres: the G1-D ones (same gripper). One file per type.
+name: r1d_dex1
+urdf: ../../assets/urdf/r1_d_description/r1_d_with_dex1_1.urdf  # this repository (kinematics == the training URDF)
+urdf_env: R1D_URDF_PATH
+urdf_build:
+  virtual_joints:
+  - name: waist_pitch_virtual_joint
+    parent: pelvis_link
+    before_joint: waist_yaw_joint
+    axis: [0, 1, 0]
+frame_link: waist_yaw_link
+flange_link: right_wrist_yaw_link
+ee_base_link: right_dex1_base_link
+tcp_offset: [0.105, 0.0, 0.0]
+arm_joints: [right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint,
+  right_wrist_pitch_joint, right_wrist_yaw_joint]
+base:
+  lift_joints: [lift_stage1_joint, lift_stage2_joint]
+  waist_pitch_joint: waist_pitch_virtual_joint
+  waist_yaw_joint: waist_yaw_joint
+gripper:
+  joints: [right_dex1_finger_joint_1, right_dex1_finger_joint_2]
+  q_open: [0.041, 0.041]
+  q_closed: [0.0, 0.0]
+posture_links: {shoulder: right_shoulder_pitch_Link, elbow: right_elbow_link}
+ee_mirrored: false
+mirror_joint_sign: [1, -1, -1, 1, -1, 1, -1]
+left_arm_boxes: [l_upper_arm, l_forearm, l_wrist, l_gripper]
+effort_limits: [60, 60, 33, 33, 33, 10, 10]
+spheres:
+- link: right_shoulder_roll_link
+  center: [-0.0393, -0.0042, -0.0693]
+  radius: 0.0558
+  self_check: none
+- link: right_shoulder_yaw_link
+  center: [-0.0003, 0.0006, -0.0356]
+  radius: 0.055
+  self_check: skip:waist_lower
+- link: right_shoulder_yaw_link
+  center: [0.0094, 0.021, -0.0817]
+  radius: 0.0482
+  self_check: skip:waist_lower
+- link: right_elbow_link
+  center: [0.0562, 0.0259, -0.011]
+  radius: 0.0522
+  self_check: all
+- link: right_elbow_link
+  center: [0.0049, 0.002, -0.0066]
+  radius: 0.0455
+  self_check: all
+- link: right_elbow_link
+  center: [0.083, 0.0268, -0.0159]
+  radius: 0.0503
+  self_check: all
+- link: right_wrist_roll_link
+  center: [0.0826, -0.0006, 0.0001]
+  radius: 0.0505
+  self_check: all
+- link: right_wrist_pitch_link
+  center: [0.0074, -0.0274, 0.0049]
+  radius: 0.0404
+  self_check: all
+- link: right_wrist_yaw_link
+  center: [0.0118, 0.0042, 0.0332]
+  radius: 0.0439
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.025, 0.0, 0.0]
+  radius: 0.0402
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.06, 0.0, 0.0]
+  radius: 0.036
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [-0.004, -0.025, -0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [-0.004, 0.02, -0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [-0.004, 0.025, 0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [-0.004, -0.02, 0.008]
+  radius: 0.028
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.017, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.042, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.067, -0.033, -0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.017, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.042, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.067, 0.033, 0.0105]
+  radius: 0.02
+  self_check: all
+- link: right_shoulder_yaw_link
+  center: [0.0113, -0.0047, -0.0848]
+  radius: 0.0467
+  self_check: skip:waist_lower
+- link: right_shoulder_roll_link
+  center: [-0.0343, -0.0024, -0.0043]
+  radius: 0.0583
+  self_check: none
+- link: right_wrist_roll_link
+  center: [0.028, 0.0021, -0.0002]
+  radius: 0.0471
+  self_check: all
+- link: right_wrist_yaw_link
+  center: [0.0116, 0.0017, 0.0049]
+  radius: 0.0429
+  self_check: all
+- link: right_dex1_camera_link
+  center: [-0.0144, -0.0056, 0.0]
+  radius: 0.0305
+  self_check: all
+body_boxes:
+- name: waist_lower
+  link: waist_yaw_link
+  center: [-0.0163, 0.0002, 0.0581]
+  size: [0.1736, 0.1822, 0.1097]
+- name: torso
+  link: waist_yaw_link
+  center: [-0.0134, 0.0, 0.1705]
+  size: [0.1788, 0.2106, 0.1349]
+- name: torso_top
+  link: waist_yaw_link
+  center: [-0.0064, 0.0016, 0.2634]
+  size: [0.1104, 0.1768, 0.0709]
+- name: head
+  link: head_pitch_Link
+  center: [0.0155, -0.0316, 0.0787]
+  size: [0.1637, 0.1362, 0.223]
+- name: waist_pitch
+  link: pelvis_link
+  center: [0.0, 0.0, 0.0309]
+  size: [0.075, 0.0749, 0.0718]
+- name: lift
+  link: lift_stage2_link
+  center: [-0.0531, 0.0, -0.0004]
+  size: [0.2022, 0.1195, 0.1389]
+- name: lift_column
+  link: lift_stage1_link
+  center: [-0.027, 0.0, 0.0]
+  size: [0.1041, 0.158, 0.603]
+- name: lift_mount
+  link: lift_mount_link
+  center: [0.0, 0.0, -0.03]
+  size: [0.07, 0.188, 0.748]
+- name: agv
+  link: base_link
+  center: [-0.0394, -0.0, -0.0273]
+  size: [0.5365, 0.4942, 0.1953]
+- name: l_upper_arm
+  link: left_shoulder_yaw_link
+  center: [0.0075, -0.0037, -0.0605]
+  size: [0.0998, 0.0877, 0.135]
+- name: l_forearm
+  link: left_elbow_link
+  center: [0.0398, -0.0274, -0.0069]
+  size: [0.1596, 0.0901, 0.0947]
+- name: l_wrist
+  link: left_wrist_pitch_link
+  center: [0.0101, 0.0288, 0.0047]
+  size: [0.0699, 0.0741, 0.0645]
+- name: l_gripper
+  link: left_dex1_base_link
+  center: [0.0691, 0.0, 0.021]
+  size: [0.158, 0.134, 0.114]
+sim:
+  candidates: [[robots.unitree_r1a7d, R1A7D_CFG_WITH_DEX1], [robots.unitree_r1d, R1D_CFG_WITH_DEX1]]
+  locked_wheels: [(Left|Right)_Wheel_joint, .*_caster_.*]
+  base_clearance: 0.02
+task:
+  lift_range: [0.0, 0.84]
+  waist_pitch_range: [0.0, 0.0]
+  waist_yaw_range: [-0.6, 0.6]
+  config_net_yaw_range: [-1.0, 1.0]
+  tcp_workspace:
+  - [-0.05, 0.55]
+  - [-0.6, 0.15]
+  - [-0.45, 0.4]
+  close_region:
+  - [0.25, 0.5]
+  - [-0.08, 0.08]
+  - [-0.25, 0.2]
+  obstacle_workspace:
+  - [0.0, 0.65]
+  - [-0.7, 0.7]
+  - [-0.5, 0.45]
+  start_rest_prob: 0.0
+  extra_joint_ranges: {head_pitch_joint: [-0.6, 0.6], head_yaw_joint: [-1.5, 1.5]}  # the head moves on the robot
+  lift_obs_bias: 0.005
+dds:
+  note: 'R1-D (unirobot r1_a7_d): waist yaw slot 13, left arm 15-21, right arm 22-28, head 29/30, Dex1 31/33; lift = motor
+    12 (height = q * 0.00382 m/rad); not wired into g1d_deploy yet'
+  extra_joint_slots: {head_pitch_joint: 29, head_yaw_joint: 30}  # measured joints that move body boxes (the head)
+train:
+  arm_kp: [150, 150, 150, 150, 80, 80, 80]
+  arm_kd: [5, 5, 5, 5, 2.5, 2.5, 2.5]
+  joint_friction: [0.0, 0.1]
+  joint_armature: [0.0036, 0.009]
+  config_net: assets/config_net_r1d_dex1.pt
+  config_net_samples: 4000000
+  config_net_chunk: 20000
+  config_net_lr: 3.0e-4
+  flags: noik,hz50,energy,posture,cfgnet
+  init_checkpoint: /mnt/raid0/.lv/g1d_test_v2/logs/bi_coll/final.pt
+  stages:
+  - {name: distill, iterations: 400, start_iter: 10400}
+  - {name: ppo, iterations: 3000}
+  # history: the first runs (2026-11-21/22, 40-43 %) had the task section ignored by env_cfg (bug, fixed 11-22): goals for
+  # a torso pitched up to 0.5 rad while the R1's virtual pitch cannot move - success fell from 84 % (pitch ~0) to 51 %
+  # 2026-11-23: fine-tune with the fixed self-collision termination (rest-pose starts no longer cut at step 1)
+  - {name: ppo, iterations: 1000}
+  # 2026-11-23: head pitch / yaw random per episode (training had held it at 0.5 rad)
+  - {name: ppo, iterations: 1000}
+  num_envs: 4096

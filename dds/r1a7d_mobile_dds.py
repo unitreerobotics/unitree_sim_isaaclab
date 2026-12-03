@@ -52,7 +52,7 @@ class R1A7DMobileDDS(DDSObject):
             return
         super().__init__()
         self.node_name = node_name
-        self.vmax = R1A7D_GEAR_VMAX.get(R1A7D_GEAR, R1A7D_GEAR_VMAX["low"])
+        self.vmax = R1A7D_GEAR_VMAX[R1A7D_GEAR]
         self.state_vel_msg = geometry_msgs_msg_dds__Twist_()
         self.height_msg = geometry_msgs_msg_dds__Point32_()
         self.alarm_msg = Error_(source=ALARM_SOURCE, state=0)

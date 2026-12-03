@@ -45,17 +45,13 @@ def main():
     except ImportError:
         sys.exit("aiohttp is missing: pip install aiohttp (it is in requirements.txt)")
     from launcher import server
-    from launcher.config import load_settings, update_settings
-
-    st = load_settings()
-    if not os.path.isfile(st["python"]):  # remembered interpreter gone: use the current one
-        update_settings({"python": sys.executable})
+    from launcher.config import load_settings
 
     local = a.host in ("127.0.0.1", "localhost", "::1")
     token = a.token or (None if local else secrets.token_urlsafe(16))
     if not _port_free(a.host, a.port):
-        sys.exit(f"port {a.port} is in use (launcher already running? open http://127.0.0.1:{a.port}) "
-                 f"- or choose another one with --port")
+        from launcher.port_owner import busy_message
+        sys.exit(busy_message(a.port, a.host))
     shown = "127.0.0.1" if a.host in ("0.0.0.0", "::") else a.host
     base = f"http://{shown}:{a.port}"
     url = base + (f"/?token={token}" if token else "/")

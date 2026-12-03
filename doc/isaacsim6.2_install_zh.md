@@ -16,8 +16,11 @@ sudo apt install cmake build-essential openssl git-lfs unzip libturbojpeg
 ```bash
 conda create -n unitree_sim_env python=3.12
 conda activate unitree_sim_env
+conda install -y -c conda-forge libstdcxx-ng
 pip install --upgrade pip
 ```
+
+`libstdcxx-ng` 提供较新的 `libstdc++.so.6`（见常见问题 1），要在安装任何 pip 包之前装，它是环境中唯一的 conda 包。**不要**用 conda 安装 pinocchio：它由 pip 安装（`pin` 包，随 Isaac Lab 一起装好），conda 版会把 conda 的 numpy / scipy 混进 pip 环境。
 
 ### 3. 安装 PyTorch
 
@@ -53,15 +56,7 @@ git checkout v3.0.0
 ./isaaclab.sh -p scripts/tutorials/00_sim/create_empty.py
 ```
 
-### 6. conda-forge 依赖
-
-```bash
-conda install -c conda-forge libstdcxx-ng
-```
-
-`libstdcxx-ng` 提供较新的 `libstdc++.so.6`（见常见问题 1）。**不要**用 conda 安装 pinocchio：它由 pip 安装（`pin` 包，随 Isaac Lab 一起装好），conda 版会把 conda 的 numpy / scipy 混进 pip 环境。
-
-### 7. 编译 CycloneDDS 并安装 unitree_sdk2_python
+### 6. 编译 CycloneDDS 并安装 unitree_sdk2_python
 
 ```bash
 cd ..
@@ -78,7 +73,7 @@ cd unitree_sdk2_python
 pip install -e .
 ```
 
-### 8. 项目依赖与图像服务
+### 7. 项目依赖与图像服务
 
 ```bash
 cd ../unitree_sim_isaaclab
@@ -99,13 +94,13 @@ openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -subj "/CN=unitree-sim" \
     -keyout ~/.config/teleimager/key.pem -out ~/.config/teleimager/cert.pem
 ```
 
-### 9. 资源下载
+### 8. 资源下载
 
 ```bash
 bash fetch_assets.sh
 ```
 
-### 10. 运行
+### 9. 运行
 
 ```bash
 python sim_main.py --device cpu --task Isaac-PickPlace-Cylinder-G129-Dex1-Joint --enable_dex1_dds --robot_type g129
@@ -123,14 +118,14 @@ OSError: .../envs/unitree_sim_env/bin/../lib/libstdc++.so.6: version `GLIBCXX_3.
 
 **2. 安装 unitree_sdk2_python 时提示 `Could not locate cyclonedds`**
 
-按第 7 步编译 CycloneDDS，并在 `pip install -e .` 之前设置 `CYCLONEDDS_HOME`。参考 [unitree_sdk2_python FAQ](https://github.com/unitreerobotics/unitree_sdk2_python?tab=readme-ov-file#faq)。
+按第 6 步编译 CycloneDDS，并在 `pip install -e .` 之前设置 `CYCLONEDDS_HOME`。参考 [unitree_sdk2_python FAQ](https://github.com/unitreerobotics/unitree_sdk2_python?tab=readme-ov-file#faq)。
 
 **3. 图像服务启动报错 `Address already in use`**
 
 55555–55557 / 60001–60003 中有端口被其他程序占用（这些端口位于临时端口范围，任何客户端连接都可能占用）。可以将其预留：
 
 ```bash
-sudo sysctl -w net.ipv4.ip_local_reserved_ports=55555-55557,60001-60003
+sudo sysctl -w net.ipv4.ip_local_reserved_ports=55555-55557,55570,60000-60003
 ```
 
 **4. Isaac Sim 5.1 及更早版本**

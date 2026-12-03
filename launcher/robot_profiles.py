@@ -186,8 +186,25 @@ def robot_topics(robot: str, ee: str | None) -> list:
     return out
 
 
+# Dex1 gripper: the motor position of rt/lowcmd / rt/lowstate (internal wiring: slots below) and of rt/dex1/<side>/cmd
+# / state (external wiring) is 0 (closed) .. DEX1_MOTOR_OPEN (open). Width between the finger pads at full opening [m]:
+# the two finger joints' travel in the robot's URDF.
+DEX1_MOTOR_OPEN = 5.4
+DEX1_INTERNAL_SLOTS = {"g1d": {"right": 33, "left": 31}, "r1a7d": {"right": 33, "left": 31}}
+DEX1_FULL_WIDTH = {"g1d": 0.082, "r1a7d": 0.082, "r17a": 0.082, "h2d": 0.089}
+DEX1_FULL_WIDTH_DEFAULT = 0.088  # G1 / H1-2 Dex1-1 (finger joints -0.02 .. 0.024 m each)
+
+
+def dex1_full_width(robot: str) -> float:
+    return DEX1_FULL_WIDTH.get(robot, DEX1_FULL_WIDTH_DEFAULT)
+
+
 # topics only the simulator has
 SIM_ONLY_TOPICS = [("rt/sim_state", "String_", "state"), ("rt/rewards_state", "String_", "state")]
+
+
+# robots the real-robot calibration (launcher page 3) supports; the others are not calibrated
+CALIB_ROBOTS = ("g1d", "r1a7d", "h2d")
 
 
 def motor_label(robot: str, idx: int) -> str:
@@ -200,7 +217,8 @@ def public_profiles(robot_types=(), end_effectors=()) -> dict:
     rob = {}
     for k in keys:
         v = get_robot(k)
-        rob[k] = {kk: vv for kk, vv in v.items() if kk != "motors"} | {"motors": {str(i): n for i, n in v["motors"].items()}}
+        rob[k] = ({kk: vv for kk, vv in v.items() if kk != "motors"} | {"motors": {str(i): n for i, n in v["motors"].items()}}
+                  | {"calib": k in CALIB_ROBOTS})
     ees = dict(END_EFFECTORS)
     for e in end_effectors:
         ees.setdefault(e, get_end_effector(e))
@@ -210,7 +228,10 @@ def public_profiles(robot_types=(), end_effectors=()) -> dict:
 # ------------------------------------------------------------------------------------------------ mobile base
 # Physical units everywhere in the launcher: forward velocity [m/s], yaw rate [rad/s], lift command normalised to
 # [-1, 1] (both robots), lift height [m]. The helpers below convert from / to each robot's topic encoding.
-def base_scales(robot: str, gear: str = "low") -> tuple:
+DEFAULT_GEAR = "mid"  # R1-A7-D speed gear: the simulator runs fixed in "mid" (robots/unitree_r1a7d.py R1A7D_GEAR)
+
+
+def base_scales(robot: str, gear: str = DEFAULT_GEAR) -> tuple:
     """(linear scale, angular scale): physical value = message value * scale."""
     b = get_robot(robot)["base"]
     lin = b["cmd_lin"][2]

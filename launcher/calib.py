@@ -33,42 +33,13 @@ from launcher.dds_link import read_meta, rec_dir
 DT = 0.01  # [s] model step (simulator control step at --step_hz 100)
 
 
-# ------------------------------------------------------------------------------------------------ excitation
-def excitation(axis: str, amplitude: float, repeats: int = 1) -> dict:
-    """Base test sequence: steps up / down at full and half amplitude in both directions, pauses in between.
-
-    The sequence is symmetric (forward then backward), so the robot ends near its start. Returns segments
-    [[duration, lin, ang, lift], ...] and its duration / largest excursion (from the nominal response)."""
-    a = float(amplitude)
-    if axis == "linear":
-        steps = [(2.5, a), (2.0, 0), (2.5, -a), (2.0, 0), (3.0, a / 2), (2.0, 0), (3.0, -a / 2), (2.0, 0)]
-        seg = [[d, v, 0.0, 0.0] for d, v in steps]
-    elif axis == "angular":
-        steps = [(2.0, a), (2.0, 0), (2.0, -a), (2.0, 0), (3.0, a / 2), (2.0, 0), (3.0, -a / 2), (2.0, 0)]
-        seg = [[d, 0.0, v, 0.0] for d, v in steps]
-    elif axis == "lift":
-        a = max(-1.0, min(1.0, a))
-        steps = [(2.0, a), (1.5, 0), (2.0, -a), (1.5, 0), (2.0, a / 2), (1.5, 0), (2.0, -a / 2), (1.5, 0)]
-        seg = [[d, 0.0, 0.0, v] for d, v in steps]
-    else:
-        raise ValueError("axis: linear | angular | lift")
-    seg = [[1.0, 0.0, 0.0, 0.0]] + seg * max(1, int(repeats))
-    pos, peak, col = 0.0, 0.0, {"linear": 1, "angular": 2, "lift": 3}[axis]
-    for s in seg:
-        pos += s[0] * s[col]
-        peak = max(peak, abs(pos))
-    unit = {"linear": "m", "angular": "rad", "lift": "(满速·s)"}[axis]
-    return {"segments": seg, "duration": round(sum(s[0] for s in seg), 1), "max_excursion": round(peak, 2),
-            "unit": unit}
-
-
 # ------------------------------------------------------------------------------------------------ loading
 def _topic_series(d: str, side: str, topic: str, type_name: str, fields=None):
     path = os.path.join(d, M.rec_filename(side, topic))
     if not os.path.isfile(path):
         return None
-    ts, cols = M.load_series(path, type_name, fields)
-    if not ts:
+    ts, cols = M.load_arrays(path, type_name, fields)
+    if not len(ts):
         return None
     return np.asarray(ts), cols
 
@@ -215,7 +186,8 @@ def analyze_base(d: str, meta: dict, sysid) -> Optional[dict]:
                 continue
             ts, cols = s
             n = len(ts)
-            rows = [{k: cols[k][i] for k in cols} for i in range(n)]
+            lists = {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in cols.items()}
+            rows = [{k: lists[k][i] for k in lists} for i in range(n)]
             if kind == "cmd":
                 vals = [P.base_cmd_values(robot, gear, topic, r) for r in rows]
                 if vals and "lin" in vals[0]:
@@ -310,7 +282,20 @@ def analyze_joints(d: str, meta: dict) -> Optional[dict]:
     cmd = _topic_series(d, "real", "rt/lowcmd", "LowCmd_", ["q", "mode", "kp"])
     rt, rq = real[0], np.asarray(real[1]["q"])
     st, sq = sim[0], np.asarray(sim[1]["q"])
+    aligned = None
+    ae = _arm_excite_meta(d)
+    if ae:  # arm excitation: both on the plan's time line (the simulator ran along its own simulated time)
+        sr, ss = ae["sides"]["real"], ae["sides"]["sim"]
+        sim_t = _topic_series(d, "sim", "rt/lowstate", "LowState_", ["q", "tick"])
+        rt = rt - sr["t_run"]
+        st, sq = (np.asarray(sim_t[1]["tick"], float) - ss["tick_run"]) / 1000.0, np.asarray(sim_t[1]["q"])
+        if cmd is not None:
+            cmd = (cmd[0] - sr["t_run"], cmd[1])
+        aligned = (f"按激励轨迹时间对齐（真机按墙钟，仿真按仿真时间），只比较两侧命令完全相同的激励段 "
+                   f"{ae['excite'][0]:.1f}–{ae['excite'][1]:.1f} s")
     t0, t1 = max(rt[0], st[0]), min(rt[-1], st[-1])
+    if aligned:  # the moves from / back to each side's own start pose differ: the excitation only
+        t0, t1 = max(t0, ae["excite"][0]), min(t1, ae["excite"][1])
     if t1 - t0 < 2.0:
         return {"joints": [], "notes": ["真机与仿真数据重叠不足 2 s"]}
     grid = np.arange(t0, t1, DT)
@@ -361,7 +346,31 @@ def analyze_joints(d: str, meta: dict) -> Optional[dict]:
         notes.append("关节几乎没有运动：请在录制时遥操作手臂（或回放有动作的录制）")
     if idle:
         notes.append(f"{idle} 个关节有命令但几乎没有运动（< 5 mrad 标准差），未列出")
+    if aligned:
+        notes.insert(0, aligned)
     return {"joints": out, "notes": notes, "duration": round(float(t1 - t0), 1)}
+
+
+def _arm_excite_meta(d: str) -> Optional[dict]:
+    """arm_excite.json of a recording with both sides run (t_run / tick_run known), else None."""
+    path = os.path.join(d, "arm_excite.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as f:
+            ae = json.load(f)
+    except (OSError, ValueError):
+        return None
+    sides = ae.get("sides") or {}
+    if "t_run" in sides.get("real", {}) and "tick_run" in sides.get("sim", {}):
+        return ae
+    return None
+
+
+# analysis.json format / method version: older analyses are recomputed when opened (version 2: the real robot's state
+# put on the PC clock with the wandering offset, launcher/arm_fit._real_time; version 1 put long recordings up to
+# 220 ms off the commands)
+ANALYSIS_VERSION = 3  # 3: negative delays, the real delay from tau_est (launcher/arm_fit.py)
 
 
 def analyze(rid: str) -> dict:
@@ -371,11 +380,16 @@ def analyze(rid: str) -> dict:
         raise ValueError(f"录制不存在: {rid}")
     t0 = time.time()
     sysid = current_sysid(meta["robot"])
-    result = {"id": rid, "robot": meta["robot"], "created": time.time(),
+    result = {"id": rid, "robot": meta["robot"], "created": time.time(), "version": ANALYSIS_VERSION,
               "sim_source": meta.get("sim_source"),
               "sysid_file": f"robots/sysid/{P.get_robot(meta['robot'])['base']['sysid_module']}.py"
               if P.get_robot(meta["robot"]).get("base") else None,
               "base": analyze_base(d, meta, sysid), "joints": analyze_joints(d, meta)}
+    if os.path.isfile(os.path.join(d, "arm_excite.json")):  # arm excitation: identify the joints
+        from launcher import arm_fit
+
+        result["arm"] = arm_fit.fit(d)
+        result["arm"]["current"] = {n: dataclasses.asdict(j) for n, j in (getattr(sysid, "joints", None) or {}).items()}
     result["elapsed"] = round(time.time() - t0, 1)
     with open(os.path.join(d, "analysis.json"), "w") as f:
         json.dump(result, f, ensure_ascii=False)
@@ -383,11 +397,13 @@ def analyze(rid: str) -> dict:
 
 
 def load_analysis(rid: str) -> Optional[dict]:
+    """The saved analysis, None when there is none or it was made by an older method (then analyze() again)."""
     try:
         with open(os.path.join(rec_dir(rid), "analysis.json")) as f:
-            return json.load(f)
+            a = json.load(f)
     except (OSError, ValueError):
         return None
+    return a if a.get("version", 1) >= ANALYSIS_VERSION else None
 
 
 # ------------------------------------------------------------------------------------------------ apply
@@ -409,7 +425,7 @@ def render_sysid(robot: str, s, note: str) -> str:
 {note}
 """
 
-from robots.sysid import AxisResponse, MobileBaseSysID
+from robots.sysid import AxisResponse, {"JointSysID, " if s.joints else ""}MobileBaseSysID{", WaistPitchSysID" if getattr(s, "waist_pitch", None) else ""}
 
 {b["sysid_name"]} = MobileBaseSysID(
     robot={json.dumps(s.robot)},
@@ -421,9 +437,28 @@ from robots.sysid import AxisResponse, MobileBaseSysID
     cmd_timeout={_fmt(s.cmd_timeout)},
     odom_latency={_fmt(s.odom_latency)},  # [s] published base state lags the motion
     state_rate={_fmt(s.state_rate)},  # [Hz] base state topics
-    source={json.dumps(s.source, ensure_ascii=False)},
+    source={json.dumps(s.source, ensure_ascii=False)},{_joints_src(s)}{_waist_pitch_src(s)}
 )
 '''
+
+
+def _waist_pitch_src(s) -> str:
+    """The waist pitch friction (robots/sysid WaistPitchSysID, measured separately) is carried over unchanged."""
+    w = getattr(s, "waist_pitch", None)
+    if w is None:
+        return ""
+    return (f"\n    waist_pitch=WaistPitchSysID(coulomb={_fmt(w.coulomb)}, coulomb_load={_fmt(w.coulomb_load)}, "
+            f"viscous={_fmt(w.viscous)}, bias={_fmt(w.bias)},\n                                source={json.dumps(w.source, ensure_ascii=False)}),")
+
+
+def _joints_src(s) -> str:
+    if not s.joints:
+        return ""
+    rows = "".join(f"\n        {json.dumps(n)}: JointSysID(" + ", ".join(f"{k}={_fmt(round(getattr(j, k), 5))}" for k in
+                   ("delay", "armature", "viscous", "coulomb", "static", "bias", "gravity_scale")) + ")," for n, j in s.joints.items())
+    return (f"\n    # arm / waist joints: what the real joint has on top of the simulated one (delay [s], armature [kg m^2],"
+            f"\n    # viscous [N m s/rad], coulomb [N m], bias [N m], gravity_scale), launcher/arm_fit.py\n    joints={{{rows}\n    }},"
+            f"\n    joints_source={json.dumps(s.joints_source, ensure_ascii=False)},")
 
 
 def apply(rid: str, axes: list, dry_run: bool = False) -> dict:
@@ -432,14 +467,30 @@ def apply(rid: str, axes: list, dry_run: bool = False) -> dict:
 
     res = load_analysis(rid)
     meta = read_meta(rid)
-    if not res or not res.get("base"):
-        raise ValueError("请先分析这段录制（需要底盘数据）")
+    if not res:
+        raise ValueError("请先分析这段录制")
+    if any(a != "arm" for a in axes) and not res.get("base"):
+        raise ValueError("这段录制没有底盘数据")
     robot = meta["robot"]
     b = P.get_robot(robot)["base"]
     cur = current_sysid(robot)
     new = cur
     applied = []
     for axis in axes:
+        if axis == "arm":  # joint identification of an arm excitation (real - simulator)
+            from robots.sysid import JointSysID
+
+            ap = (res.get("arm") or {}).get("apply")
+            if not ap:
+                raise ValueError("没有手臂关节的拟合结果（需要真机数据）")
+            joints = dict(getattr(cur, "joints", None) or {})
+            for n, v in ap.items():
+                joints[n] = JointSysID(delay=v["delay_ms"] / 1000.0, armature=v["armature"], viscous=v["viscous"],
+                                       coulomb=v["coulomb"], static=v.get("static"), bias=v["bias"],
+                                       gravity_scale=v["gravity_scale"])
+            new = dataclasses.replace(new, joints=joints, joints_source=f"launcher arm excitation {time.strftime('%Y-%m-%d %H:%M')}, recording {rid}")
+            applied.append(axis)
+            continue
         a = res["base"]["axes"].get(axis) or {}
         if a.get("fitted") is None:
             raise ValueError(f"{axis} 没有拟合结果")
@@ -451,17 +502,24 @@ def apply(rid: str, axes: list, dry_run: bool = False) -> dict:
     if not applied:
         raise ValueError("请选择要写入的轴")
     when = time.strftime("%Y-%m-%d %H:%M")
-    src = f"launcher calibration {when}, recording {rid} ({', '.join(applied)})"
-    real_data = not any("没有真机数据" in n for n in res["base"].get("notes", []))
-    new = dataclasses.replace(new, identified=new.identified or real_data, source=src)
-    fits = "; ".join(
-        f"{ax}: mean |e| {res['base']['axes'][ax].get('error_current')} -> {res['base']['axes'][ax].get('error_fitted')}"
-        for ax in applied if ax != "lift")
-    note = (f"Calibrated with the Unitree Sim Launcher (launcher/calib.py) on {when} from recording\n{rid}"
-            f" (DDS domain 0 real robot{', ' + meta.get('real_iface') if meta.get('real_iface') else ''}).\n"
-            f"Applied: {', '.join(applied)}. {fits}\n"
-            f"Fitted model: command -> dead time -> gain -> accel / decel limit -> first-order lag; the published state\n"
-            f"lags by odom_latency (kept). Previous source: {cur.source}")
+    base_axes = [ax for ax in applied if ax != "arm"]
+    where = (f"recording\n{rid} (DDS domain 0 real robot{', ' + meta.get('real_iface') if meta.get('real_iface') else ''})")
+    if base_axes:  # the base / lift part: its source and model note
+        src = f"launcher calibration {when}, recording {rid} ({', '.join(base_axes)})"
+        real_data = not any("没有真机数据" in n for n in (res.get("base") or {}).get("notes", []))
+        new = dataclasses.replace(new, identified=new.identified or real_data, source=src)
+        fits = "; ".join(
+            f"{ax}: mean |e| {res['base']['axes'][ax].get('error_current')} -> {res['base']['axes'][ax].get('error_fitted')}"
+            for ax in base_axes if ax != "lift")
+        note = (f"Calibrated with the Unitree Sim Launcher (launcher/calib.py) on {when} from {where}.\n"
+                f"Applied: {', '.join(base_axes)}. {fits}\n"
+                f"Fitted model: command -> dead time -> gain -> accel / decel limit -> first-order lag; the published state\n"
+                f"lags by odom_latency (kept). Previous source: {cur.source}")
+    else:
+        note = (f"Arm / waist joints identified with the Unitree Sim Launcher's arm excitation (launcher/arm_fit.py) on "
+                f"{when} from {where}.\nThe base / lift values are unchanged.")
+    if "arm" in applied and base_axes:
+        note += "\nArm / waist joints: identified from the same recording (launcher/arm_fit.py)."
     path = os.path.join(REPO, "robots", "sysid", f"{b['sysid_module']}.py")
     old_src = open(path, encoding="utf-8").read()
     import ast

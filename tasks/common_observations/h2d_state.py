@@ -9,7 +9,7 @@ as the G1 / G1-D. lowstate motor slots (35, like the real H2-D):
 * 14      : waist pitch (logical slot of the observation only: like on the real robot it is NOT in rt/lowstate but on
             rt/waistpitchstate, which uses the DDS sign of the real waist interface: flexion positive = -joint position)
 * 15..28  : arms (same joint names / order as the G1)
-* 29 / 30 : head pitch / head yaw
+* 29 / 30 : head pitch (positive = head down) / head yaw
 * others  : not present on the H2-D (read 0). Lift and base go through h2d_mobile_dds.py. The Dex1 grippers are wired
             externally (rt/dex1/{left,right}/state, ``dex1`` DDS object), not on the body lowstate.
 
@@ -35,6 +35,8 @@ from tasks.common_observations.g1d_state import (
     ARM_JOINTS,
     LOWSTATE_SLOTS,
     _dds_due,
+    sim_tick_ms,
+    _gather_dex1,
     _gather_states,
     _get_waist_pitch_dds,
 )
@@ -88,7 +90,7 @@ def get_robot_h2d_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = T
                 pitch = (float(p[WAIST_PITCH_SLOT]), float(v[WAIST_PITCH_SLOT]), float(t[WAIST_PITCH_SLOT]))
                 p[WAIST_PITCH_SLOT] = v[WAIST_PITCH_SLOT] = t[WAIST_PITCH_SLOT] = 0.0  # not in the real rt/lowstate
                 imu = get_robot_imu_data(env)
-                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy())
+                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy(), tick=sim_tick_ms(env))
                 pitch_dds = _get_waist_pitch_dds()
                 if pitch_dds:
                     pitch_dds.write_waist_pitch_state(*pitch)
@@ -99,7 +101,7 @@ def get_robot_h2d_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = T
 
 def get_robot_h2d_dex1_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = True) -> torch.Tensor:
     """[batch, 2] gripper finger positions (right, left) in the H2-D joint range [-0.02 closed, 0.0245 open]."""
-    st, pos, vel, torque = _gather_states(env, H2D_DEX1_JOINTS, "h2d_dex1")
+    st, pos, vel, torque = _gather_dex1(env, H2D_DEX1_JOINTS, "h2d_dex1")
     if enable_dds and pos.shape[0] > 0 and _dds_due(st):
         try:
             dds = _get_gripper_dds_instance()

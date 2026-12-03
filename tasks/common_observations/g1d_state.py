@@ -94,7 +94,7 @@ def dds_lowstate_arrays(env: ManagerBasedRLEnv, pos, vel, torque):
         return p, v, t
     if not set(G1D_DEX1_JOINTS) <= joint_names:
         return p, v, t  # Dex3 hands: no gripper motors
-    _, fp, fv, ft = _gather_states(env, G1D_DEX1_JOINTS, "dex1_lowstate")
+    _, fp, fv, ft = _gather_dex1(env, G1D_DEX1_JOINTS, "dex1_lowstate")
     for i, side in enumerate(("right", "left")):  # G1D_DEX1_JOINTS order
         s = DEX1_LOWCMD_SLOTS[side]
         p[s] = (fp[0, i] - G1D_DEX1_FINGER_CLOSED) * _DEX1_MOTOR_PER_M
@@ -122,6 +122,12 @@ def _get_waist_pitch_dds():
 
 
 _DDS_MIN_INTERVAL_MS = 20
+
+
+def sim_tick_ms(env) -> int:
+    """rt/lowstate tick of the wheeled robots = simulation time [ms] (control steps x step_dt): clients that must follow
+    the simulated time (the launcher's arm excitation, the simulator may be slower than real time) read it there."""
+    return int(round(int(getattr(env, "common_step_counter", 0)) * float(env.step_dt) * 1000.0))
 _state: dict[str, dict] = {}
 
 
@@ -136,7 +142,25 @@ def _gather_states(env: ManagerBasedRLEnv, names: list[str], tag: str):
             print(f"[g1d_state] {tag}: robot has no joints {missing}; they are reported as 0")
         _state[tag] = st
     jg = st["jg"]
-    return st, jg.gather(joint_pos), jg.gather(robot.data.joint_vel.torch), jg.gather(robot.actuators.applied_effort.torch)
+    effort = robot.actuators.applied_effort.torch
+    extra = getattr(robot, "_sim_extra_joint_effort", None)  # simulated gravity load of the arms (arm_gravity.py)
+    if extra is not None:
+        effort = effort - extra.to(effort.device)
+    return st, jg.gather(joint_pos), jg.gather(robot.data.joint_vel.torch), jg.gather(effort)
+
+
+def _gather_dex1(env: ManagerBasedRLEnv, names: list[str], tag: str):
+    """As _gather_states for Dex1 grippers given by their first finger joint (``..._finger_joint_1``): position /
+    velocity / effort of the gripper = the MEAN of its two finger joints. The Dex1 has one motor that moves both
+    fingers; here they are two joints with the same target, and an object that is not centred (or a grip at the force
+    limit) pushes one finger back while the other closes further - one finger alone then reports a wrong opening
+    (a 71 mm object read as 82 mm = fully open, 2026-11-27). The mean is the motor: opening = 2 x mean travel."""
+    st, p1, v1, t1 = _gather_states(env, names, tag)
+    partners = [n.replace("finger_joint_1", "finger_joint_2") for n in names]
+    if not (set(partners) <= set(env.scene["robot"].data.joint_names)) or partners == list(names):
+        return st, p1, v1, t1
+    _, p2, v2, t2 = _gather_states(env, partners, tag + "_2")
+    return st, 0.5 * (p1 + p2), 0.5 * (v1 + v2), 0.5 * (t1 + t2)
 
 
 def _dds_due(st) -> bool:
@@ -159,7 +183,7 @@ def get_robot_g1d_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = T
                 # waist pitch also on motor 14 and rt/waistpitchstate like the real G1-D flagship (13 kept for
                 # clients using the xr_teleoperate G1_29_JointWaistIndex layout)
                 p[G1D_WAIST_PITCH_SLOT], v[G1D_WAIST_PITCH_SLOT], t[G1D_WAIST_PITCH_SLOT] = p[13], v[13], t[13]
-                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy())
+                dds.write_robot_state(p.cpu().numpy(), v.cpu().numpy(), t.cpu().numpy(), imu[0].cpu().numpy(), tick=sim_tick_ms(env))
                 pitch_dds = _get_waist_pitch_dds()
                 if pitch_dds:
                     pitch_dds.write_waist_pitch_state(float(p[13]), float(v[13]), float(t[13]))
@@ -170,7 +194,7 @@ def get_robot_g1d_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = T
 
 def get_robot_g1d_dex1_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = True) -> torch.Tensor:
     """[batch, 2] gripper finger positions (right, left) in the G1-D joint range [0 closed, 0.041 open]."""
-    st, pos, vel, torque = _gather_states(env, G1D_DEX1_JOINTS, "g1d_dex1")
+    st, pos, vel, torque = _gather_dex1(env, G1D_DEX1_JOINTS, "g1d_dex1")
     if enable_dds and pos.shape[0] > 0 and _dds_due(st):
         try:
             dds = _get_gripper_dds_instance()

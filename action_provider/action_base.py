@@ -50,6 +50,11 @@ class ActionProvider(ABC):
         while self.is_running:
             time.sleep(0.01)
     
+    def reset(self):
+        """The robot was put back to its default state outside an episode reset (DDS "reset all" command): targets
+        kept from before must not be applied any more (subclass can override)."""
+        pass
+
     def cleanup(self):
         """Clean up resources (subclass can override)"""
         pass

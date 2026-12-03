@@ -108,7 +108,11 @@ def _g1d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
             fix_base=False,  # floating base, moved kinematically by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                disable_gravity=False,
+                # no physical gravity on the robot: its base is carried kinematically (velocity written every control
+                # step), which cancels gravity on the joints only partly (the wheels / casters touch the floor now and
+                # then); the action provider applies the arm / waist gravity load exactly instead
+                # (action_provider/arm_gravity.py), so the arm joints feel the URDF model's gravity
+                disable_gravity=True,
                 retain_accelerations=True,
                 linear_damping=0.0,
                 angular_damping=0.0,

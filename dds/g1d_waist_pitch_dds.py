@@ -7,7 +7,7 @@ On the real G1-D the waist pitch motor (body motor 14) is not driven through rt/
 topics (``waist_pitch_joint`` -> rt/waistpitchstate / rt/waistpitchcmd):
 
 Subscribed:
-    rt/waistpitchcmd     unitree_hg/MotorCmd_     q = waist pitch target [rad] (positive = bend forward)
+    rt/waistpitchcmd     unitree_hg/MotorCmd_     mode / q / dq / tau / kp / kd of the waist pitch motor (q > 0: bend forward)
 Published:
     rt/waistpitchstate   unitree_hg/MotorState_   q / dq / tau_est of the simulated waist pitch joint
 
@@ -71,13 +71,14 @@ class G1DWaistPitchDDS(DDSObject):
         try:
             if self.output_shm:
                 self.output_shm.write_data(
-                    {"q": float(msg.q), "mode": int(msg.mode), "kp": float(msg.kp), "stamp": time.time()}
+                    {"q": float(msg.q), "dq": float(msg.dq), "tau": float(msg.tau), "mode": int(msg.mode),
+                     "kp": float(msg.kp), "kd": float(msg.kd), "stamp": time.time()}
                 )
         except Exception as e:
             print(f"[{self.node_name}] error processing command: {e}")
 
     def get_waist_pitch_command(self) -> Optional[Dict[str, Any]]:
-        """Latest command: q [rad], mode, kp and the wall-clock receive time ``stamp``; None if none received."""
+        """Latest command: q [rad], dq, tau, mode, kp, kd and the wall-clock receive time ``stamp``; None if none."""
         return self.output_shm.read_data() if self.output_shm else None
 
     # ---------------------------------------------------------------- sim -> DDS

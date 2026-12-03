@@ -1,0 +1,41 @@
+# G1-D + Dex1 grippers. ONE file per robot type: geometry (from g1d.yaml, validated on the real robot 2026-11-21),
+# task ranges, simulator and the training recipe (scripts/train_robot.py g1d_dex1).
+include: g1d.yaml
+name: g1d_dex1
+gripper:
+  joints: [right_dex1_finger_joint_1, right_dex1_finger_joint_2]
+  q_open: [0.041, 0.041]
+  q_closed: [0.0, 0.0]
+ee_mirrored: false            # the Dex1 on the left is a copy, not a mirror image
+mirror_joint_sign: [1, -1, -1, 1, -1, 1, -1]
+left_arm_boxes: [l_upper_arm, l_forearm, l_wrist, l_gripper]
+effort_limits: [25, 25, 25, 25, 25, 5, 5]
+sim:
+  module: robots.unitree_g1d
+  cfg: G1D_CFG_WITH_DEX1
+  locked_wheels: ["(Left|Right)_Wheel_Joint", "Caster_.*"]
+  base_clearance: 0.02
+task:
+  lift_range: [0.0, 0.42]
+  waist_pitch_range: [0.0, 0.5]
+  waist_yaw_range: [-0.6, 0.6]
+  pitch_zero_prob: 0.4        # robots with the pitch limit block (the test robot) never pitch
+  start_rest_prob: 0.15       # rest pose with the motors released (24 real starts, 2026-11-21)
+  rest_q: [0.09, 0.0, -0.2, 1.35, -0.19, 0.05, 0.05]
+  rest_noise: [0.06, 0.04, 0.2, 0.1, 0.3, 0.15, 0.3]
+  lift_obs_bias: 0.005
+train:
+  arm_kp: [150, 150, 150, 150, 80, 80, 80]
+  arm_kd: [5, 5, 5, 5, 2.5, 2.5, 2.5]
+  joint_friction: [0.0, 0.1]
+  joint_armature: [0.0036, 0.009]
+  config_net: assets/config_net_g1d_v2.pt
+  flags: noik,hz50,energy,posture,cfgnet
+  env: {G1D_URDF_PATH: /mnt/raid0/.lv/urdf/g1_d_description_11.9/g1_d_description/g1_d_with_dex1_1.urdf}
+  # fine-tune of the model validated on the robot (bi_coll final): the new start / posture randomization
+  init_checkpoint: /mnt/raid0/.lv/g1d_test_v2/logs/bi_coll/final.pt
+  stages:
+    - {name: ppo, iterations: 600, start_iter: 10400}
+    # 2026-11-23: fine-tune with the fixed self-collision termination (rest-pose starts no longer cut at step 1)
+    - {name: ppo, iterations: 800}
+  num_envs: 4096

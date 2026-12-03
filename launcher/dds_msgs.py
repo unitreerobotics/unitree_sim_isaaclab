@@ -36,7 +36,8 @@ def extract(type_name: str, msg: Any) -> Dict[str, Any]:
     if type_name == "LowState_":
         ms = msg.motor_state
         return {"q": [m.q for m in ms], "dq": [m.dq for m in ms], "tau": [m.tau_est for m in ms],
-                "quat": list(msg.imu_state.quaternion), "gyro": list(msg.imu_state.gyroscope)}
+                "quat": list(msg.imu_state.quaternion), "gyro": list(msg.imu_state.gyroscope),
+                "tick": int(msg.tick), "mode_machine": int(msg.mode_machine)}
     if type_name == "LowCmd_":
         mc = msg.motor_cmd
         return {"q": [m.q for m in mc], "dq": [m.dq for m in mc], "tau": [m.tau for m in mc], "kp": [m.kp for m in mc],
@@ -95,8 +96,61 @@ def read_records(path: str) -> Iterator[Tuple[float, bytes]]:
         off += ln
 
 
+_SERIES_VERSION = 2
+
+
 def load_series(path: str, type_name: str, fields: List[str] | None = None) -> Tuple[List[float], Dict[str, list]]:
-    """Times and extracted fields of a recorded topic."""
+    """Times and extracted fields of a recorded topic (lists; load_arrays: numpy arrays, no copy)."""
+    ts, cols = load_arrays(path, type_name, fields)
+    return ts.tolist(), {k: v.tolist() if hasattr(v, "tolist") else v for k, v in cols.items()}
+
+
+def load_arrays(path: str, type_name: str, fields: List[str] | None = None):
+    """Times (numpy) and extracted fields (numpy arrays where regular, else lists) of a recorded topic.
+
+    Decoding is slow (pure Python IDL: a 12 min arm excitation records 611 k rt/lowstate messages, 1.3 GB, ~100 s per
+    pass, several GB of Python lists), so the decoded series (all fields, numpy arrays) is cached next to the
+    recording (<file>.series.npz, rebuilt when the recording is newer) and every later read takes a second."""
+    import os
+
+    import numpy as np
+
+    cache = f"{path}.series.npz"
+    try:
+        if os.path.isfile(cache) and os.path.getmtime(cache) >= os.path.getmtime(path):
+            with np.load(cache, allow_pickle=False) as z:
+                if int(z["_version"]) == _SERIES_VERSION and str(z["_type"]) == type_name:
+                    keys = [k for k in z.files if not k.startswith("_") and k != "t"]
+                    return z["t"], {k: z[k] for k in keys if fields is None or k in fields}
+    except (OSError, ValueError, KeyError):
+        pass
+    ts, cols = _decode_series(path, type_name)
+    try:
+        arrays = {}
+        for k, v in cols.items():
+            try:
+                arrays[k] = np.asarray(v)
+                if arrays[k].dtype == object:
+                    del arrays[k]
+                elif arrays[k].dtype == np.float64:  # joint values: float32 is ample, halves the cache
+                    arrays[k] = arrays[k].astype(np.float32)
+            except (ValueError, TypeError):  # ragged
+                pass
+        tmp = cache + ".tmp.npz"
+        np.savez(tmp, t=np.asarray(ts, float), _version=_SERIES_VERSION, _type=type_name, **arrays)
+        os.replace(tmp, cache)
+    except OSError:
+        arrays = {}
+    out = {}
+    for k, v in cols.items():
+        if fields is None or k in fields:
+            out[k] = arrays[k] if k in arrays else v
+    return np.asarray(ts, float), out
+
+
+def _decode_series(path: str, type_name: str) -> Tuple[List[float], Dict[str, list]]:
+    """Times and every extracted field of a recorded topic (decodes the whole file)."""
+    fields = None
     cls = TYPES[type_name]
     ts, cols = [], {}
     for t, payload in read_records(path):
@@ -132,9 +186,21 @@ def string(text: str):
     return String_(data=text)
 
 
+def motor_cmds(q: float, kp: float = 5.0, kd: float = 0.05):
+    """MotorCmds_ with one motor (an externally wired Dex1 gripper, rt/dex1/<side>/cmd): position q, unirobot's gains."""
+    from unitree_sdk2py.idl.default import unitree_go_msg_dds__MotorCmd_
+
+    c = unitree_go_msg_dds__MotorCmd_()
+    c.mode, c.q, c.dq, c.tau, c.kp, c.kd = 1, float(q), 0.0, 0.0, float(kp), float(kd)
+    m = MotorCmds_()
+    m.cmds = [c]
+    return m
+
+
 def lowcmd_hold(q_now: List[float], targets: Dict[int, float], kp: float = 60.0, kd: float = 1.5,
-                torque_only: Tuple[int, ...] = ()):
-    """LowCmd_ holding every motor at ``q_now`` except ``targets``; ``torque_only`` slots get mode 1, tau 0."""
+                torque_only: Tuple[int, ...] = (), gains: Dict[int, Tuple[float, float]] | None = None):
+    """LowCmd_ holding every motor at ``q_now`` except ``targets``; ``torque_only`` slots get mode 1, tau 0.
+    ``gains``: (kp, kd) of single motors instead of ``kp`` / ``kd``."""
     from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
     from unitree_sdk2py.utils.crc import CRC
 
@@ -145,6 +211,32 @@ def lowcmd_hold(q_now: List[float], targets: Dict[int, float], kp: float = 60.0,
             mc.q = mc.kp = mc.kd = mc.tau = 0.0
             continue
         mc.q = float(targets.get(i, q_now[i] if i < len(q_now) else 0.0))
-        mc.dq, mc.tau, mc.kp, mc.kd = 0.0, 0.0, kp, kd
+        mc.dq, mc.tau, (mc.kp, mc.kd) = 0.0, 0.0, (gains or {}).get(i, (kp, kd))
     m.crc = CRC().Crc(m)
+    return m
+
+
+_CRC = None
+
+
+def lowcmd_motors(q_now: List[float], motors: Dict[int, Tuple[float, float, float, float]], mode_machine: int = 0):
+    """LowCmd_ like unirobot / uni_calib send it to the real robot: mode_pr 0, mode_machine of the latest LowState_,
+    the given motors enabled (mode 1) with (q, kp, kd, tau), every other motor disabled (mode 0, q = measured, no
+    gains / torque), CRC."""
+    global _CRC
+    from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
+    from unitree_sdk2py.utils.crc import CRC
+
+    if _CRC is None:
+        _CRC = CRC()
+    m = unitree_hg_msg_dds__LowCmd_()
+    m.mode_pr = 0
+    m.mode_machine = int(mode_machine)
+    for i, mc in enumerate(m.motor_cmd):
+        mc.mode, mc.dq, mc.kp, mc.kd, mc.tau = 0, 0.0, 0.0, 0.0, 0.0
+        mc.q = float(q_now[i]) if i < len(q_now) else 0.0
+    for i, (q, kp, kd, tau) in motors.items():
+        mc = m.motor_cmd[i]
+        mc.mode, mc.q, mc.dq, mc.kp, mc.kd, mc.tau = 1, float(q), 0.0, float(kp), float(kd), float(tau)
+    m.crc = _CRC.Crc(m)
     return m

@@ -62,6 +62,10 @@ parser.add_argument("--render_fps", type=float, default=30.0,
 parser.add_argument("--image_server_in_process", action="store_true", default=False,
                     help="run the image server in the simulator process (old behaviour). Default: own process, so its "
                          "image encoding does not compete with the simulation for the Python GIL")
+parser.add_argument("--lighting", type=str, default="camera", choices=["camera", "stage"],
+                    help="camera = Isaac Sim's Camera Light (viewport lighting menu): the scene's lights are hidden and "
+                         "every camera (viewport and robot cameras) lights what it looks at; stage = the scene's own "
+                         "lights (dome light, USD scene lights)")
 parser.add_argument("--view_camera", type=str, default="auto", choices=["auto", "world", "follow", "none"],
                     help="viewport camera at start-up (GUI): world = fixed overview camera (/World/PerspectiveCamera), "
                          "follow = chase camera behind the robot (/World/FollowCamera), auto = follow for mobile robots "
@@ -77,6 +81,12 @@ parser.add_argument("--public_ip",type=str,default="127.0.0.1",help="public ip")
 parser.add_argument("--livestream_type", type=int, default=2, help="livestream type (0: no livestream, 1: WebRTC public network, 2:  WebRTC private network)")
 
 parser.add_argument("--solver_iterations", type=int, default=None, help="physx solver iteration count (e.g., 4)")
+parser.add_argument("--max_solver_iterations", type=str, default="auto",
+                    help="scene-wide cap of the PhysX solver iterations 'pos,vel' (e.g. 8,4); 'none': PhysX defaults; "
+                         "'auto' (default): on --device cuda cap at max(8,4 / the robot's own counts), CPU unchanged")
+parser.add_argument("--fabric_sync", type=str, default="render", choices=["render", "step"],
+                    help="when PhysX poses are copied to Fabric (renderer): 'render' (default) only before a render, "
+                         "'step' after every physics step (Isaac Lab default, slower)")
 parser.add_argument("--gravity_z", type=float, default=None, help="override gravity z (e.g., -9.8)")
 parser.add_argument("--skip_cvtcolor", action="store_true", default=False, help="skip cv2.cvtColor if upstream already BGR")
 
@@ -90,8 +100,8 @@ parser.add_argument("--camera_exclude", type=str, default="world_camera", help="
 parser.add_argument("--env_reward_interval", type=int, default=5, help="environment reward compute interval (steps)")
 parser.add_argument("--seed", type=int, default=42, help="environment seed")
 parser.add_argument("--camera_calib", type=str, default=None,
-                    help="camera calibration file (uniclib_calibration json) used to create the cameras; "
-                         "default: $UNITREE_CAMERA_CALIB or robots/uniclib_calibration.json")
+                    help="camera calibration file (uniclib_calibration json) used to create the cameras; if it is missing or "
+                         "incomplete for the robot, the default calib/uniclib_calibration_<family>.json is used")
 parser.add_argument("--sim_api", action="store_true", default=False,
                     help="enable the simulation API (sim_api/server.py: pause / resume / stepped mode / reset with seed / "
                          "state, rewards, terminations / manifest) on 127.0.0.1:--sim_api_port; off: no change")
@@ -113,16 +123,121 @@ if args_cli.enable_dex3_dds and args_cli.enable_dex1_dds and args_cli.enable_ins
     sys.exit(1)
 
 
-# The camera presets read the calibration while `tasks` is imported, so select the file first.
-if args_cli.camera_calib:
-    _calib = os.path.abspath(os.path.expanduser(args_cli.camera_calib))
-    if not os.path.isfile(_calib):
-        print(f"Error: camera calibration file not found: {_calib}")
-        sys.exit(1)
-    os.environ["UNITREE_CAMERA_CALIB"] = _calib
+# The camera presets read the calibration while `tasks` is imported, so select the file first: the requested file if it
+# is complete for the robot, else the default file of the robot family in calib/ (tasks/common_config/camera_calibration.py).
+import importlib.util as _ilu
+_cc_spec = _ilu.spec_from_file_location("_unitree_camera_calibration",
+                                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "tasks", "common_config", "camera_calibration.py"))
+_cc = _ilu.module_from_spec(_cc_spec)
+_cc_spec.loader.exec_module(_cc)
+_calib_path, _calib_msg = _cc.resolve_calib_path(args_cli.robot_type, args_cli.camera_calib or os.environ.get("UNITREE_CAMERA_CALIB"))
+print(_calib_msg)
+_cc.set_calibration_path(_calib_path)
 
 import tasks
 from isaaclab_tasks.utils.parse_cfg import parse_env_cfg
+
+
+def _cap_solver_iterations(env_cfg):
+    """Scene-wide cap of the PhysX solver iteration counts (--max_solver_iterations).
+
+    The GPU solver runs every body with the largest iteration count in the scene. Scene USDs rarely author
+    counts, so the PhysX defaults apply (rigid body 16, articulation 32 position iterations): two articulated
+    shopping baskets made the supermarket scene iterate 32+4 times per physics step instead of the robot's 8+4
+    (GPU physics 33 -> 22 ms per control step with the cap, shelf products unchanged). The articulation solve of
+    a single robot is latency bound on the GPU, so its cost is proportional to this count. The cap is never
+    below the robot's own counts, so the robot keeps its accuracy.
+    """
+    mode = (args_cli.max_solver_iterations or "auto").strip().lower()
+    if mode == "none" or (mode == "auto" and "cuda" not in str(args_cli.device)):
+        return
+    if mode == "auto":
+        pos, vel = 8, 4
+        robot = getattr(env_cfg.scene, "robot", None)
+        props = getattr(getattr(robot, "spawn", None), "articulation_props", None)
+        pos = max(pos, getattr(props, "solver_position_iteration_count", None) or 0)
+        vel = max(vel, getattr(props, "solver_velocity_iteration_count", None) or 0)
+    else:
+        pos, vel = (int(x) for x in mode.split(","))
+    env_cfg.sim.physics.max_position_iteration_count = max(1, pos)
+    env_cfg.sim.physics.max_velocity_iteration_count = max(0, vel)
+    print(f"[physics] solver iterations capped at {pos} position / {vel} velocity (--max_solver_iterations)")
+
+
+def _fabric_sync_on_render(env):
+    """--fabric_sync render: copy the PhysX poses to Fabric (what the renderer draws) only before a render.
+
+    By default Isaac Lab keeps /physics/fabricUpdateTransformations on when RTX cameras exist, so every physics
+    step (200 Hz) pushes all body poses to Fabric although frames are rendered at --render_fps (30 Hz). Off, the
+    Isaac Lab RTX camera path refreshes Fabric on demand (PhysxManager._update_fabric); the wrapper below does the
+    same for every env.sim.render(), so the viewport stays right also without camera sensors (--camera_include
+    none). Saves 2-3 ms per control step (IsaacSim issue #740). Nothing here reads poses from Fabric/USD (the
+    observations, sim_api and the follow camera use the PhysX tensor API).
+    """
+    if args_cli.fabric_sync != "render" or args_cli.no_render:
+        return
+    try:
+        import carb.settings
+        from isaaclab.scene_data import SceneDataFormat
+
+        backend = env.sim.physics_manager.get_scene_data_backend()
+        if SceneDataFormat.FabricMatrix44 not in backend.native_transform_formats:
+            return  # no Fabric: nothing to save
+        settings = carb.settings.get_settings()
+        settings.set_bool("/physics/fabricUpdateTransformations", False)
+        settings.set_bool("/physics/fabricUpdateVelocities", False)
+        render = env.sim.render
+
+        def render_with_fabric_sync(*args, **kwargs):
+            backend.get_transforms(SceneDataFormat.FabricMatrix44)  # no-op if nothing moved since the last sync
+            return render(*args, **kwargs)
+
+        env.sim.render = render_with_fabric_sync
+        print("[physics] Fabric pose sync only before renders (--fabric_sync render)")
+    except Exception as e:  # keep the Isaac Lab default (sync every physics step)
+        print(f"[physics] --fabric_sync render not available ({e}); Fabric is synced every physics step")
+
+
+def _fast_cpu_camera_copy():
+    """--device cpu: copy the camera images with numpy instead of a Warp CPU kernel.
+
+    With a CPU simulation the RTX annotators hand the images to Isaac Lab in host memory, and Isaac Lab copies
+    each one into the camera output with the Warp kernel reshape_tiled_image run on the CPU: ~3.7 ms per
+    640x480 image (one Warp thread per pixel), 20 % of a control step of a simple scene. A single camera per
+    sensor (num_envs 1) is not tiled, so the kernel is a plain copy of the leading channels; numpy does it in
+    ~0.7 ms. Anything else (several tiles, GPU device, unexpected shapes) still goes to the kernel.
+    """
+    if "cuda" in str(args_cli.device):
+        return
+    try:
+        import numpy as np
+        import warp as wp
+        from isaaclab_physx.renderers import isaac_rtx_renderer as rtx
+        from isaaclab.utils.warp.kernels import reshape_tiled_image
+    except Exception as e:
+        print(f"[camera] numpy image copy not available ({e})")
+        return
+
+    class _WarpWithFastCopy:
+        def __getattr__(self, name):
+            return getattr(wp, name)
+
+        @staticmethod
+        def launch(kernel, dim=None, inputs=None, device=None, **kwargs):
+            if kernel is reshape_tiled_image and str(device) == "cpu" and dim[0] == 1 and inputs[5] == 1:
+                src, dst = inputs[0], inputs[1]
+                h, w, c = (int(x) for x in inputs[2:5])
+                try:
+                    s, d = src.numpy(), dst.numpy()
+                    if d.shape == (1, h, w, c) and s.shape[0] >= h and s.shape[1] >= w and s.shape[2] >= c:
+                        np.copyto(d[0], s[:h, :w, :c])
+                        return None
+                except Exception:
+                    pass
+            return wp.launch(kernel, dim=dim, inputs=inputs, device=device, **kwargs)
+
+    rtx.wp = _WarpWithFastCopy()
+    print("[camera] camera images copied with numpy (CPU device)")
 
 
 def _create_env_cfg():
@@ -130,6 +245,29 @@ def _create_env_cfg():
     env_cfg = parse_env_cfg(args_cli.task, device=args_cli.device, num_envs=1)
     env_cfg.env_name = args_cli.task
     env_cfg.seed = args_cli.seed
+    # every task, every robot (also robot configs that do not come from robots/): faithful colliders for the hands /
+    # grippers instead of one convex hull per link (robots/collider_fix.py). No-op where it is installed already.
+    try:
+        from robots.robot_assets import install_collider_fix, spawn_robot_asset
+
+        # (the config's func is read from __dict__: resolving a default would import pxr before the app starts)
+        robot_cfg = getattr(env_cfg.scene, "robot", None)
+        spawn = getattr(robot_cfg, "spawn", None)
+        if spawn is not None and spawn.__dict__.get("func") is not spawn_robot_asset:
+            install_collider_fix(spawn)
+    except Exception as e:  # noqa: BLE001 - never stop a start for it
+        print(f"[collider_fix] not installed for this task ({type(e).__name__}: {e})")
+
+    # every task: a command received before a reset is not applied after it (tasks/common_event/stale_commands.py)
+    try:
+        from isaaclab.managers import EventTermCfg
+        from tasks.common_event.stale_commands import discard_stale_robot_commands
+
+        events = getattr(env_cfg, "events", None)
+        if events is not None and getattr(events, "discard_stale_robot_commands", None) is None:
+            events.discard_stale_robot_commands = EventTermCfg(func=discard_stale_robot_commands, mode="reset")
+    except Exception as e:  # noqa: BLE001
+        print(f"[stale_commands] reset event not installed ({type(e).__name__}: {e})")
 
     if args_cli.physics_dt is not None:
         env_cfg.sim.dt = float(args_cli.physics_dt)
@@ -137,10 +275,15 @@ def _create_env_cfg():
         env_cfg.sim.render_interval = max(1, int(args_cli.render_interval))
     if args_cli.no_render:
         env_cfg.sim.render_interval = 1_000_000
+    elif args_cli.view_camera != "none":
+        # the follow camera (tools/follow_camera.py) keeps out of walls with PhysX scene queries; Isaac Lab only
+        # enables them with a local GUI (not headless / livestream)
+        env_cfg.sim.enable_scene_query_support = True
     if args_cli.gravity_z is not None:
         env_cfg.sim.gravity = (0.0, 0.0, float(args_cli.gravity_z))
     if args_cli.solver_iterations is not None:
         env_cfg.sim.physics.min_position_iteration_count = max(1, int(args_cli.solver_iterations))
+    _cap_solver_iterations(env_cfg)
 
     # PhysX 6 no longer exposes a scene-level substeps field. Preserve the
     # control period by reducing the physics dt and increasing decimation.
@@ -188,6 +331,28 @@ def _set_viewport_camera(prim_path: str = "/World/PerspectiveCamera") -> None:
             print(f"[camera] viewport camera: {prim_path}")
     except Exception as e:
         print(f"[camera] could not set the viewport camera: {e}")
+
+
+def _set_lighting(mode: str) -> None:
+    """Isaac Sim's lighting mode, as the viewport's lighting menu sets it. "camera": Camera Light - the stage's lights
+    are hidden (session layer, the scene files are unchanged) and the renderer lights the view from the camera
+    (/rtx/useViewLightingMode, global: the robot cameras' images too)."""
+    if mode == "stage":
+        return
+    try:
+        import omni.kit.actions.core
+
+        action = omni.kit.actions.core.get_action_registry().get_action("omni.kit.viewport.menubar.lighting",
+                                                                          "set_lighting_mode_camera")
+        if action is not None:
+            action.execute()
+        else:  # extension not loaded (e.g. no viewport): the renderer setting alone
+            import carb
+
+            carb.settings.get_settings().set("/rtx/useViewLightingMode", True)
+        print(f"[lighting] Camera Light ({'viewport lighting menu action' if action is not None else '/rtx/useViewLightingMode'})")
+    except Exception as e:
+        print(f"[lighting] could not set Camera Light: {e}")
 
 
 def _configure_cameras(env_cfg):
@@ -332,6 +497,8 @@ def main(env_cfg):
         except Exception as e:
             print(f"[sim] failed to list sensors: {e}")
         print(f"\ncreate environment success ...")
+        _fabric_sync_on_render(env)
+        _fast_cpu_camera_copy()
         follow_camera = None
         if not args_cli.no_render:
             try:
@@ -348,6 +515,7 @@ def main(env_cfg):
                 _set_viewport_camera(follow_camera.path)
             elif view == "world":
                 _set_viewport_camera()
+        _set_lighting(args_cli.lighting)
         try:
             env._reward_interval = max(1, int(args_cli.env_reward_interval))
             env._reward_counter = 0
@@ -420,6 +588,9 @@ def main(env_cfg):
         except Exception as e:
             print(f"[camera] failed to apply writer options: {e}")
     except Exception as e:
+        import traceback
+
+        traceback.print_exc()
         print(f"\nFailed to create environment: {e}")
         return
 
@@ -637,6 +808,13 @@ def main(env_cfg):
                             elif reset_category == '2' and not args_cli.enable_wholebody_dds:
                                 print("reset all")
                                 env_cfg.event_manager.trigger("reset_all_self", env)
+                                # the robot is back at its default state: commands and targets of before must not
+                                # pull it back to where it was
+                                from tasks.common_event.stale_commands import discard_robot_commands
+
+                                discard_robot_commands()
+                                if hasattr(action_provider, "reset"):
+                                    action_provider.reset()
                                 reset_pose_dds.write_reset_pose_command(-1)
                         except Exception as e:
                             print(f"Failed to write reset pose command: {e}")
@@ -739,6 +917,13 @@ def main(env_cfg):
 if __name__ == "__main__":
     try:
         main(env_cfg)
+    except BaseException as _e:  # the cleanup below ends the process: show why the simulation stopped first
+        if not isinstance(_e, (KeyboardInterrupt, SystemExit)):
+            import traceback
+
+            print("[sim_main] the simulation stopped with an exception:", flush=True)
+            print(traceback.format_exc(), flush=True)
+        raise
     finally:
         print("Performing final cleanup...")
 

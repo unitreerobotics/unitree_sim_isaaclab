@@ -30,6 +30,7 @@ from tasks.common_observations.g1d_state import (
     DEX1_LOWCMD_SLOTS,
     LOWSTATE_SLOTS,
     _dds_due,
+    _gather_dex1,
     _gather_states,
     g1d_finger_to_g1_dex1,
 )
@@ -53,7 +54,7 @@ def _lowstate_arrays(env: ManagerBasedRLEnv, pos, vel, torque):
         for i, s in enumerate(slots):
             p[s], v[s], t[s] = q[i], dq[i], tau[i]
     elif R17A_DEX1_JOINTS[0] in names:
-        _, fp, fv, ft = _gather_states(env, R17A_DEX1_JOINTS, "r17a_dex1_lowstate")
+        _, fp, fv, ft = _gather_dex1(env, R17A_DEX1_JOINTS, "r17a_dex1_lowstate")
         s = DEX1_LOWCMD_SLOTS["left"]
         p[s] = (fp[0, 0] - G1D_DEX1_FINGER_CLOSED) * _DEX1_MOTOR_PER_M
         v[s] = fv[0, 0] * _DEX1_MOTOR_PER_M
@@ -78,7 +79,7 @@ def get_robot_r17a_body_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = 
 
 def get_robot_r17a_dex1_joint_states(env: ManagerBasedRLEnv, enable_dds: bool = True) -> torch.Tensor:
     """[batch, 1] Dex1 finger position [0 closed .. 0.041 m open]; also on rt/dex1/left/state (G1 Dex1 range)."""
-    st, pos, vel, torque = _gather_states(env, R17A_DEX1_JOINTS, "r17a_dex1")
+    st, pos, vel, torque = _gather_dex1(env, R17A_DEX1_JOINTS, "r17a_dex1")
     if enable_dds and pos.shape[0] > 0 and _dds_due(st):
         try:
             dds = _get_gripper_dds_instance()

@@ -58,6 +58,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from arm_ik import CartesianArms  # noqa: E402
+from teleop_sync import RESYNC_MSG, SimWatch  # noqa: E402
 from g1d_keyboard_teleop import GRIPPER_RANGE, GRIPPER_RATE, RATE_HZ, Keyboard, cartesian_keys, clamp  # noqa: E402
 from robots.dex2_5_hand import DEX2_5_LOWCMD_SLOTS, DEX2_5_MAX_TORQUE  # noqa: E402  (no simulator imports)
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
@@ -137,7 +138,8 @@ class R1A7DKeyboardTeleop:
         self.cmd_vel = (0.0, 0.0, 0.0)
         self.lowstate = None
         self.grip_state = {"left": None, "right": None}
-        ChannelSubscriber("rt/lowstate", LowState_).Init(lambda m: setattr(self, "lowstate", m), 1)
+        self.sim = SimWatch()
+        ChannelSubscriber("rt/lowstate", LowState_).Init(self._on_lowstate, 1)
         for s in ("left", "right"):
             ChannelSubscriber(f"rt/dex1/{s}/state", MotorStates_).Init(lambda m, s=s: self.grip_state.__setitem__(s, m), 1)
         self._sim_state_sub = ChannelSubscriber("rt/sim_state", String_)
@@ -146,6 +148,10 @@ class R1A7DKeyboardTeleop:
         self.q_start = list(self.q)
         self.grip = {"left": GRIPPER_RANGE[1], "right": GRIPPER_RANGE[1]}
         self.arms = None
+
+    def _on_lowstate(self, msg):
+        self.sim.on_state(msg)  # simulator (re)start detection (tools/teleop_sync.py)
+        self.lowstate = msg
 
     def _on_sim_state(self, msg):
         if self.task_name is None:  # only the task name is needed, once
@@ -178,19 +184,28 @@ class R1A7DKeyboardTeleop:
                 time.sleep(0.05)
         self._select_hand()
         if self.lowstate is None:
-            print("no rt/lowstate received - is sim_main.py running with --robot_type r1a7d? Starting from zero targets.")
+            print("no rt/lowstate received - is sim_main.py running with --robot_type r1a7d? Commanding once it is there.")
+            self.q_start = list(self.q)
+            self.arms = CartesianArms(self.q[15:29], TCP_OFFSET[self.hand], R1A7D_URDF[self.hand], base_link="waist_yaw_link")
         else:
-            for i in range(NUM_MOTORS):  # start from the current pose so nothing jumps
-                self.q[i] = float(self.lowstate.motor_state[i].q)
-            for s in ("left", "right"):
-                st = self.grip_state[s]
-                if st is not None and len(st.states):
-                    self.grip[s] = clamp(float(st.states[0].q), *GRIPPER_RANGE)
+            self.sync_from_state()
             print("connected.")
+
+    def sync_from_state(self):
+        """Targets = the simulator's current pose (start, and after a simulator restart) so nothing jumps."""
+        for i in range(NUM_MOTORS):
+            self.q[i] = float(self.lowstate.motor_state[i].q)
+        for s in ("left", "right"):
+            st = self.grip_state[s]
+            if st is not None and len(st.states):
+                self.grip[s] = clamp(float(st.states[0].q), *GRIPPER_RANGE)
         self.q_start = list(self.q)
         self.arms = CartesianArms(self.q[15:29], TCP_OFFSET[self.hand], R1A7D_URDF[self.hand], base_link="waist_yaw_link")
+        self.sim.synced()
 
     def publish(self):
+        if not self.sim.ready():
+            return  # no simulator (or a new one not synced yet): command nothing
         t = geometry_msgs_msg_dds__Twist_()
         t.linear.x, t.angular.z, t.linear.z = self.cmd_vel
         self.vel_pub.Write(t)
@@ -217,6 +232,9 @@ class R1A7DKeyboardTeleop:
             pub.Write(g)
 
     def step(self, held, once, dt):
+        if self.sim.needs_sync():
+            self.sync_from_state()
+            print(RESYNC_MSG)
         for k in once:
             if k == "tab":
                 self.arms.cycle_side()

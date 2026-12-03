@@ -1289,3 +1289,11 @@ H12_CFG_WITH_INSPIRE_HAND = ArticulationCfg(
 
     },
 )
+
+
+# End-effector colliders (robots/collider_fix.py): every robot of this file gets the unfaithful convex-hull colliders of
+# its hands / grippers replaced by convex pieces after it is spawned - also robots added to this file later.
+from robots.robot_assets import install_collider_fix  # noqa: E402
+
+for _cfg in [v for v in list(globals().values()) if isinstance(v, ArticulationCfg)]:
+    install_collider_fix(_cfg.spawn)

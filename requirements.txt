@@ -5,3 +5,10 @@ onnx
 pynput==1.8.1
 aiortc
 aiohttp
+# imported directly by the project; also dependencies of Isaac Sim / Isaac Lab, listed so they cannot go missing
+psutil
+pyyaml
+pyzmq
+scipy
+toml
+trimesh

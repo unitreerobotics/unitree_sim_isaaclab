@@ -18,12 +18,21 @@ Inline URDF materials that share a name but not a color get unique names (see _u
 Mesh path normalization handles ``package://<pkg>/...``, relative paths and meshes that are
 not where the URDF says (e.g. ``meshes/x.STL`` while the file is in ``meshes/meshes/x.STL``):
 a mesh is looked up by its path first and by its file name anywhere below the URDF folder second.
+
+End-effector colliders: every robot spawned through these configs (``install_collider_fix``; ``robot_spawn_cfg``
+does it, robots/unitree.py does it for its USD robots, sim_main.py for any other robot of a task) gets the
+unfaithful convex-hull colliders of its hands / grippers replaced by convex pieces right after it is spawned
+(robots/collider_fix.py: a hull fills the gap between gripper fingers, so objects cannot be grasped).
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import os
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import isaaclab.sim as sim_utils
@@ -117,6 +126,77 @@ def normalize_urdf(urdf_path: str, cache_dir: str | None = None, link_colors: di
     return out
 
 
+# ------------------------------------------------------------------ end-effector colliders (robots/collider_fix.py)
+_COLLIDER_FIX_OPTIONS: dict[str, dict] = {}  # asset file -> {"enabled", "links", ...} (defaults when absent)
+
+
+def _asset_file(cfg) -> str:
+    return os.path.abspath(getattr(cfg, "usd_path", None) or getattr(cfg, "asset_path", None) or "")
+
+
+def _is_robot_file_cfg(cfg) -> bool:
+    """A plain USD / URDF file spawner config (their subclasses keep their own spawn function)."""
+    return type(cfg) in (sim_utils.UrdfFileCfg, sim_utils.UsdFileCfg)
+
+
+def _plain_spawn_func(cfg):
+    """Isaac Lab's own spawn function of a file spawner config. Imported only when a robot is spawned: the module
+    imports pxr, which must not be loaded before the simulation app started (robot configs are built before)."""
+    from isaaclab.sim.spawners.from_files import from_files
+
+    return from_files.spawn_from_urdf if type(cfg) is sim_utils.UrdfFileCfg else from_files.spawn_from_usd
+
+
+def _matching_prims(stage, expr: str) -> list:
+    """Prims whose path matches ``expr`` (a prim path whose segments may be regular expressions)."""
+    import re
+
+    prim = stage.GetPrimAtPath(expr) if re.fullmatch(r"[A-Za-z0-9_/]+", expr) else None
+    if prim:
+        return [prim]
+    level = [stage.GetPseudoRoot()]
+    for seg in [x for x in expr.split("/") if x]:
+        rx = re.compile(seg)
+        level = [c for p in level for c in p.GetChildren() if rx.fullmatch(c.GetName())]
+    return level
+
+
+def spawn_robot_asset(prim_path, cfg, translation=None, orientation=None, **kwargs):
+    """Spawn function of the robot configs: Isaac Lab's USD / URDF spawner, then the end-effector collider fix on
+    every spawned copy (before the physics starts). A failure of the fix never stops the start (the hulls stay)."""
+    if not _is_robot_file_cfg(cfg):
+        raise TypeError(f"spawn_robot_asset: unsupported spawner config {type(cfg).__name__}")
+    plain = _plain_spawn_func(cfg)
+    mine, cfg.func = cfg.func, plain  # the URDF converter hashes the config: it must see Isaac Lab's own function
+    try:
+        prim = plain(prim_path, cfg, translation, orientation, **kwargs)
+    finally:
+        cfg.func = mine
+    opts = dict(_COLLIDER_FIX_OPTIONS.get(_asset_file(cfg), {}))
+    try:
+        from robots import collider_fix
+
+        if opts.pop("enabled", True) and collider_fix.enabled():
+            for p in _matching_prims(prim.GetStage(), str(prim_path)) or [prim]:
+                report = collider_fix.fix_end_effector_colliders(p, **opts)
+                print(f"[collider_fix] {p.GetPath()}: {collider_fix.summary(report)}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[collider_fix] skipped ({type(e).__name__}: {e}): the robot keeps its convex-hull colliders", flush=True)
+    return prim
+
+
+def install_collider_fix(spawn_cfg, enabled: bool = True, links: str | None = None, **options):
+    """Make a robot's spawner config (UsdFileCfg / UrdfFileCfg) apply the end-effector collider fix after spawning.
+    ``links``: regex on link names instead of the automatic end-effector detection; ``options``: thresholds of
+    robots/collider_fix.py DEFAULTS. Returns the config (configs of other kinds are returned unchanged)."""
+    if spawn_cfg is None or not _is_robot_file_cfg(spawn_cfg):
+        return spawn_cfg
+    if enabled is not True or links or options:
+        _COLLIDER_FIX_OPTIONS[_asset_file(spawn_cfg)] = {"enabled": bool(enabled), "links": links, **options}
+    spawn_cfg.func = spawn_robot_asset
+    return spawn_cfg
+
+
 def robot_spawn_cfg(
     asset_path: str,
     *,
@@ -128,6 +208,8 @@ def robot_spawn_cfg(
     force_usd_conversion: bool = False,
     link_colors: dict[str, tuple] | None = None,
     convert_mimic_joints: bool = False,
+    collider_fix: bool = True,
+    collider_fix_links: str | None = None,
 ):
     """Spawner config for a robot given as USD or URDF (see module docstring).
 
@@ -141,6 +223,10 @@ def robot_spawn_cfg(
         link_colors: URDF only - ``{link-name regex: (r, g, b, a)}`` visual color overrides (sRGB).
         convert_mimic_joints: URDF only - import ``<mimic>`` joints as normal joints (the coupling is then applied
             by the controller, e.g. the LinkerHand finger joints of robots/unitree_r17a.py).
+        collider_fix: replace the unfaithful convex-hull colliders of the end effectors by convex pieces after
+            spawning (robots/collider_fix.py; USD and URDF assets alike).
+        collider_fix_links: regex on link names for that fix (default: the end effectors are detected from the
+            kinematic tree - give it for a hand the detection misses, e.g. a gripper with a single moving jaw).
     """
     common = dict(
         activate_contact_sensors=activate_contact_sensors,
@@ -148,14 +234,15 @@ def robot_spawn_cfg(
         articulation_props=articulation_props,
     )
     suffix = os.path.splitext(asset_path)[1].lower()
+    fix = lambda cfg: install_collider_fix(cfg, enabled=collider_fix, links=collider_fix_links)  # noqa: E731
     if suffix in USD_SUFFIXES:
-        return sim_utils.UsdFileCfg(usd_path=asset_path, **common)
+        return fix(sim_utils.UsdFileCfg(usd_path=asset_path, **common))
     if suffix == ".urdf":
         if not os.path.isfile(asset_path):
             raise FileNotFoundError(f"Robot URDF not found: {asset_path}")
         fixed = normalize_urdf(asset_path, link_colors=link_colors)
         cache_dir = os.path.dirname(fixed)
-        return sim_utils.UrdfFileCfg(
+        return fix(sim_utils.UrdfFileCfg(
             asset_path=fixed,
             usd_dir=cache_dir,
             usd_file_name=os.path.splitext(os.path.basename(fixed))[0] + ".usd",
@@ -170,7 +257,7 @@ def robot_spawn_cfg(
                 gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=100.0, damping=1.0),
             ),
             **common,
-        )
+        ))
     raise ValueError(f"Unsupported robot asset type '{suffix}' ({asset_path}); expected .usd/.usda/.usdc or .urdf")
 
 
@@ -199,15 +286,40 @@ def robot_link_prim_path(asset_path: str, link: str) -> str:
     if suffix == ".urdf":
         return "/".join(["Geometry", *_urdf_link_chain(asset_path, link)])
     if suffix in USD_SUFFIXES:
-        from pxr import Usd
-
-        stage = Usd.Stage.Open(asset_path)
-        top = stage.GetDefaultPrim()
-        for prim in Usd.PrimRange(top):
-            if prim.GetName() == link:
-                return str(prim.GetPath().MakeRelativePath(top.GetPath()))
-        raise KeyError(f"link '{link}' not found in {asset_path}")
+        path = _usd_link_paths(asset_path).get(link)
+        if path is None:
+            raise KeyError(f"link '{link}' not found in {asset_path}")
+        return path
     raise ValueError(f"Unsupported robot asset type '{suffix}' ({asset_path})")
+
+
+_USD_LINK_SCRIPT = """
+import json, sys
+from pxr import Usd
+stage = Usd.Stage.Open(sys.argv[1])
+top = stage.GetDefaultPrim()
+out = {}
+for prim in Usd.PrimRange(top):
+    out.setdefault(prim.GetName(), str(prim.GetPath().MakeRelativePath(top.GetPath())))
+print(json.dumps(out))
+"""
+
+
+@functools.lru_cache(maxsize=None)
+def _usd_link_paths(asset_path: str) -> dict:
+    """{prim name: path relative to the default prim} of a USD file (first match in traversal order).
+
+    Camera presets resolve links while ``tasks`` is imported, before Isaac Sim starts (sim_main.py); importing
+    ``pxr`` then loads a USD library that clashes with Kit's (Kit fails with undefined pxr symbols). So the
+    stage is always read in a separate Python process (whether Kit runs cannot be told from sys.modules:
+    importing isaaclab.app already imports omni.kit.app).
+    """
+    if not os.path.isfile(asset_path):
+        raise FileNotFoundError(asset_path)
+    res = subprocess.run([sys.executable, "-c", _USD_LINK_SCRIPT, asset_path], capture_output=True, text=True, timeout=300)
+    if res.returncode != 0:
+        raise RuntimeError(f"reading {asset_path} failed: {res.stderr.strip()[-500:]}")
+    return json.loads(res.stdout.strip().splitlines()[-1])
 
 
 def apply_material_finish(env, env_ids, asset_name: str = "robot", metal=(0.85, 0.28), dark=(0.45, 0.4), black=(0.0, 0.5),

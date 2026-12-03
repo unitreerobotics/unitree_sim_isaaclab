@@ -122,6 +122,28 @@ def _blacklisted(dotted: str) -> bool:
     return any(b in dotted for b in IMPORT_BLACKLIST)
 
 
+_SRC: dict = {}  # task id -> directory of the package that registers it (static scan)
+
+
+def _task_dir(task_id: str, cfg: str | None) -> str | None:
+    """Directory of a task's code: the env cfg module's package (registry) or the registering package (static scan)."""
+    if cfg and ":" in cfg:
+        path = os.path.join(REPO, *cfg.split(":")[0].split(".")) + ".py"
+        if os.path.isfile(path):
+            return os.path.dirname(path)
+    return _SRC.get(task_id)
+
+
+def created_time(task_id: str, cfg: str | None) -> float:
+    """When a task was created: the oldest modification time of the .py files of its package (editing a file later
+    does not move it; a regenerated task gets new files). 0 when unknown."""
+    d = _task_dir(task_id, cfg)
+    if not d or not os.path.isdir(d):
+        return 0.0
+    times = [os.path.getmtime(os.path.join(d, f)) for f in os.listdir(d) if f.endswith(".py")]
+    return min(times) if times else 0.0
+
+
 def scan_task_ids() -> list:
     """Static scan (fallback while the registry is not available), following tasks/__init__.py: import_packages
     imports every package below tasks/ whose dotted name has no blacklisted part; a package also imports the
@@ -133,7 +155,9 @@ def scan_task_ids() -> list:
         if dotted in seen_pkgs or not os.path.isfile(init) or (not explicit and _blacklisted(dotted)):
             return
         seen_pkgs.add(dotted)
-        ids.extend(_register_ids(init))
+        for i in _register_ids(init):
+            ids.append(i)
+            _SRC.setdefault(i, pkg_dir)
         listed = set(_imported_modules(init))
         for d in sorted(os.listdir(pkg_dir)):
             sub = os.path.join(pkg_dir, d)
@@ -230,8 +254,9 @@ def end_effector_choices(tasks=None) -> dict:
 
 def _image(task_id: str, mount: str | None):
     for cand in (task_id, task_id.replace(f"-{mount}-", "-") if mount else None):
-        if cand and os.path.isfile(os.path.join(IMG_DIR, cand + ".jpg")):
-            return f"/img/tasks/{cand}.jpg"
+        path = os.path.join(IMG_DIR, cand + ".jpg") if cand else None
+        if path and os.path.isfile(path):  # ?v=: a replaced image (e.g. rendered by a task check) is reloaded
+            return f"/img/tasks/{cand}.jpg?v={int(os.path.getmtime(path))}"
     return None
 
 
@@ -269,12 +294,14 @@ def describe(task_id: str, meta: dict | None = None, cfg: str | None = None, ove
         out["scene_label"] = str(meta["scene_label"])
     out.update(scene=scene, scene_label=out.get("scene_label") or SCENE_LABELS.get(scene, scene),
                image=_image(task_id, mount))
+    out["created"] = round(created_time(task_id, cfg), 1)
     out["needs_choice"] = out["robot"] is None
     out["unsupported_robot"] = out["robot"] is not None and out["robot"] not in robot_types()
     return out
 
 
-_cache = {"t": 0.0, "tasks": [], "source": None}
+_cache = {"t": 0.0, "tasks": [], "hidden": [], "source": None}
+HIDDEN_PREFIX = "Isaac-Calib-"  # static scan (no metadata): hidden by name
 
 
 def catalog(refresh: bool = False) -> list:
@@ -287,12 +314,22 @@ def catalog(refresh: bool = False) -> list:
             entries, source = [(i, {}, None) for i in scan_task_ids()], "static"
         overrides = load_settings().get("task_overrides") or {}
         rx = _task_re()
-        tasks = [describe(i, meta, cfg, overrides.get(i), _rx=rx) for i, meta, cfg in entries]
+        tasks, hidden = [], []
         builtin_scenes = set(SCENE_LABELS)
-        for t in tasks:
+        for i, meta, cfg in entries:
+            t = describe(i, meta, cfg, overrides.get(i), _rx=rx)
             t["custom_scene"] = t["scene"] not in builtin_scenes
-        _cache.update(t=time.time(), tasks=tasks, source=source)
+            # hidden tasks (e.g. the calibration environments, tasks/calib_tasks) are started from their own page
+            (hidden if (meta or {}).get("hidden") or i.startswith(HIDDEN_PREFIX) else tasks).append(t)
+        _cache.update(t=time.time(), tasks=tasks, hidden=hidden, source=source)
     return _cache["tasks"]
+
+
+def calib_task(robot: str, end_effector: str | None) -> dict | None:
+    """The empty calibration environment of a robot / end effector (tasks/calib_tasks), None if there is none."""
+    catalog()
+    cands = [t for t in _cache["hidden"] if t["id"].startswith("Isaac-Calib-") and t["robot"] == robot]
+    return next((t for t in cands if t["end_effector"] == end_effector), cands[0] if cands else None)
 
 
 def invalidate():
@@ -301,7 +338,7 @@ def invalidate():
 
 
 def find(task_id: str) -> dict | None:
-    return next((t for t in catalog() if t["id"] == task_id), None)
+    return next((t for t in catalog() + _cache["hidden"] if t["id"] == task_id), None)
 
 
 # ------------------------------------------------------------------------------------------------ command
@@ -318,6 +355,8 @@ def build_command(task_id: str, opts: dict, python: str) -> tuple[list, dict]:
         argv.append(info["hand_flag"])
     if opts.get("display") == "stream":
         argv += ["--no_render", "--public_ip", str(opts.get("public_ip") or "127.0.0.1")]
+    if (opts.get("lighting") or "camera") == "stage":  # default: Camera Light (sim_main --lighting camera)
+        argv += ["--lighting", "stage"]
     vc = opts.get("view_camera") or "auto"
     if vc != "auto":
         argv += ["--view_camera", vc]
@@ -356,15 +395,19 @@ def build_command(task_id: str, opts: dict, python: str) -> tuple[list, dict]:
     if extra:
         argv += shlex.split(extra)
     env = {}
-    if robot == "r1a7d" and opts.get("r1a7d_gear") in ("low", "mid", "high"):
-        env["UNITREE_R1A7D_GEAR"] = opts["r1a7d_gear"]
+    if robot in ("g1d", "h2d", "r1a7d") and opts.get("sim_align") == "off":  # robots/sysid/__init__.py
+        env["UNITREE_SIM_ALIGN"] = "0"
+    if (opts.get("dds_iface") or "").strip():  # the simulator's DDS on this interface (dds/dds_master.py), e.g. lo
+        env["UNITREE_SIM_DDS_IFACE"] = str(opts["dds_iface"]).strip()
+    if opts.get("calib_lift") is not None:  # calibration environment: lift height of the real robot (tasks/calib_tasks)
+        env["UNITREE_CALIB_LIFT"] = f"{float(opts['calib_lift']):.3f}"
     return argv, env
 
 
 def command_string(argv: list, env: dict) -> str:
     """Shell form of the command (python path shortened, relative to the repository)."""
     parts = ["python"] + [os.path.relpath(a, REPO) if a.startswith(REPO + os.sep) else a for a in argv[1:] if a != "-u"]
-    pre = " ".join(f"{k}={v}" for k, v in env.items())
+    pre = " ".join(f"{k}={v}" for k, v in env.items() if v is not None)
     return (pre + " " if pre else "") + " ".join(shlex.quote(p) for p in parts)
 
 
@@ -383,6 +426,7 @@ def summary() -> dict:
     ee_keys = list(dict.fromkeys(list(END_EFFECTORS) + [t["end_effector"] for t in tasks if t["end_effector"]]))
     return {
         "tasks": tasks,
+        "hidden_tasks": _cache["hidden"],  # not in the task list (calibration environments)
         "robots": robots,
         "end_effectors": {**{k: {"label": get_end_effector(k)["label"], "flag": hand_flag(k)} for k in ee_keys},
                           **end_effector_choices(tasks)},

@@ -39,6 +39,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from arm_ik import CartesianArms  # noqa: E402
+from teleop_sync import RESYNC_MSG, SimWatch  # noqa: E402
 from g1d_keyboard_teleop import RATE_HZ, Keyboard, cartesian_keys, clamp  # noqa: E402  (shared keyboard)
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
 from unitree_sdk2py.idl.default import (  # noqa: E402
@@ -71,7 +72,8 @@ class G1KeyboardTeleop:
         self.lowcmd_pub = ChannelPublisher("rt/lowcmd", LowCmd_)
         self.lowcmd_pub.Init()
         self.lowstate = None
-        ChannelSubscriber("rt/lowstate", LowState_).Init(lambda m: setattr(self, "lowstate", m), 1)
+        self.sim = SimWatch()
+        ChannelSubscriber("rt/lowstate", LowState_).Init(self._on_lowstate, 1)
 
         self.dex1_state = {"left": None, "right": None}
         if hand == "dex1":
@@ -89,16 +91,24 @@ class G1KeyboardTeleop:
         self.grasp = {"left": 0.0, "right": 0.0}  # 0 = open, 1 = closed
         self.arms = None
 
+    def _on_lowstate(self, msg):
+        self.sim.on_state(msg)  # simulator (re)start detection (tools/teleop_sync.py)
+        self.lowstate = msg
+
     def wait_for_sim(self, timeout=10.0):
         print("waiting for the simulator (rt/lowstate) ...")
         t0 = time.time()
         while self.lowstate is None and time.time() - t0 < timeout:
             time.sleep(0.05)
         if self.lowstate is None:
-            print("no rt/lowstate received - is sim_main.py running (--robot_type g129)? Starting from zero targets.")
+            print("no rt/lowstate received - is sim_main.py running (--robot_type g129)? Commanding once it is there.")
             self.arms = CartesianArms(self.q[15:29], TCP_OFFSET[self.hand])
             return
-        # start from the current pose so nothing jumps (non-arm motors keep their state)
+        self.sync_from_state()
+        print("connected.")
+
+    def sync_from_state(self):
+        """Targets = the simulator's current pose (start, and after a simulator restart) so nothing jumps."""
         for i in range(29):
             self.q[i] = float(self.lowstate.motor_state[i].q)
         for s in ("left", "right"):
@@ -106,10 +116,12 @@ class G1KeyboardTeleop:
             if st is not None and len(st.states):
                 self.grasp[s] = clamp(1.0 - float(st.states[0].q) / DEX1_OPEN_Q, 0.0, 1.0)
         self.arms = CartesianArms(self.q[15:29], TCP_OFFSET[self.hand])
-        print("connected.")
+        self.sim.synced()
 
     # ------------------------------------------------------------------ publishing
     def publish(self):
+        if not self.sim.ready():
+            return  # no simulator (or a new one not synced yet): command nothing
         msg = unitree_hg_msg_dds__LowCmd_()
         msg.mode_pr = 0
         msg.mode_machine = int(self.lowstate.mode_machine) if self.lowstate is not None else 0
@@ -142,6 +154,9 @@ class G1KeyboardTeleop:
 
     # ------------------------------------------------------------------ control
     def step(self, held, once, dt):
+        if self.sim.needs_sync():
+            self.sync_from_state()
+            print(RESYNC_MSG)
         for k in once:
             if k == "tab":
                 self.arms.cycle_side()

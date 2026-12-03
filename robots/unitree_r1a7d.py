@@ -57,7 +57,7 @@ R1A7D_BASE_HEIGHT = 0.155  # base_link above the floor with the wheels / casters
 
 # R1-A5/A7D twist module (rt/cmd_vel / rt/state_vel are normalized to [-1, 1]):
 # gear speeds / max yaw rate measured on the real robot (robots/sysid/r1a7d.py; nominal 0.5 / 1.0 / 1.5 m/s)
-R1A7D_GEAR = os.environ.get("UNITREE_R1A7D_GEAR", "low")  # simulated gear (env UNITREE_R1A7D_GEAR=low|mid|high)
+R1A7D_GEAR = "mid"  # simulated gear, fixed (the launcher converts rt/cmd_vel / rt/state_vel with the same gear)
 # base / column response (slew limits, column speed, command timeout, state rate): robots/sysid/r1a7d.py
 
 # Appearance: link colors are the ones in the URDF; the finish (metallic / roughness) is applied at
@@ -78,7 +78,11 @@ def _r1a7d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articu
             fix_base=False,  # floating base, held / moved by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                disable_gravity=False,
+                # no physical gravity on the robot: its base is carried kinematically (velocity written every control
+                # step), which cancels gravity on the joints only partly (the wheels / casters touch the floor now and
+                # then); the action provider applies the arm / waist gravity load exactly instead
+                # (action_provider/arm_gravity.py), so the arm joints feel the URDF model's gravity
+                disable_gravity=True,
                 retain_accelerations=True,
                 linear_damping=0.0,
                 angular_damping=0.0,

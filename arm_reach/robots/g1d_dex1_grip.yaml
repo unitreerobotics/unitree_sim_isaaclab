@@ -1,0 +1,18 @@
+# g1d_dex1 with the TCP over the Dex1 grasp range (user, 2026-11-24): the tool point is set once per task, typically 1-2 cm
+# behind the finger tips (thin objects) or in the middle / at the root of the fingers (cylinders). Per arm and episode:
+# 20 % the default TCP, else x uniform from the finger root to 1 cm behind the tips (default TCP frame, along the
+# fingers), y = z = 0 (between the fingers), no rotation. Dex1 finger pads: 0.077 .. 0.143 m in front of the Dex1 base.
+include: g1d_dex1.yaml
+name: g1d_dex1_grip
+task:
+  tool_default_prob: 0.2
+  tool_x_range: [-0.028, 0.028]
+  tool_yz: 0.0
+  tool_rot_prob: 0.0
+train:
+  flags: noik,hz50,energy,posture,cfgnet,tool
+  init_checkpoint: /mnt/raid0/.lv/g1d_test_v2/logs/robot_train/g1d_dex1_tool/stage1_ppo.pt
+  init_add_tool: false
+  eval_tools: {tip: "0.023,0,0", root: "-0.025,0,0"}   # 1.5 cm behind the tips / finger root
+  stages:
+  - {name: ppo, iterations: 1000, start_iter: 13699}   # start_iter: the checkpoint's iteration (curriculum continues)

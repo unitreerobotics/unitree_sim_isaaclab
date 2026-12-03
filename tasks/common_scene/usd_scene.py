@@ -8,15 +8,43 @@ SPEC dict (tasks/common_scene/usd_scene_<name>.py). The scene is simulated as it
 doors, ...); the task has no task object, success or failure condition.
 
 SPEC keys:
-    scene_usd     wrapper layer of the copied scene, relative to the project root
+    scene_usd     wrapper layer of the copied scene, relative to the project root (None: no scene)
     scene_scale   [s, s, s] or None (USD units -> metres); scene_rot [x, y, z, w] (Y-up -> Z-up)
+    scene_pos     [x, y, z] (optional, default 0): scene placement, e.g. [0, 0, -h] puts a floor at height h on z 0
     ground        add a ground plane (the scene has no floor collider)
-    dome_light    dome light intensity (0: the scene's own lights only)
+    dome_light    dome light intensity (0: no dome light, the scene's own lights only)
+    dome_color    dome light color [r, g, b] 0..1 (optional, default [0.75, 0.75, 0.75] like the reference tasks)
+    scene_lights  intensity factor of the lights in the scene USD (optional, default 1.0; 0 switches them off)
+    ambient_light renderer ambient light intensity (optional, None: renderer default, 1.0 in Isaac Lab; unshadowed,
+                  it also lights closed rooms)
+    robot_metallic keep the metallic robot finish of the reference task (optional, default False: metallic 0, it
+                  renders black without an open dome light to reflect)
     robots        {robot key: {"pos": [x, y, z], "yaw_deg": yaw, "joint_pos": {...}}}  <- robot standing pose
+    physics_fixes stabilize_scene_physics() parameters (optional, default {}: all on; False: off), e.g.
+                  {"anchor_fixed_bodies": True, "max_depenetration_velocity": 1.0}
+    prop_offsets  {prim path relative to the scene root: [dx, dy, dz]} (optional): props moved at load (in their parent's
+                  frame), for props the scene authored inside each other (tools/usd_task/check.py reports props that
+                  do not stay at rest), e.g. {"Rooms/kitchen/bowl": [0.0, -0.10, 0.0]}
+    box_colliders {rigid body path relative to the scene root: [[xmin, ymin, zmin, xmax, ymax, zmax], ...]} (optional):
+                  the body's mesh colliders are switched off and replaced by these boxes (scene frame, metres), for
+                  furniture whose convex decomposition is poor (a hollow counter: hulls overshoot or are paper-thin)
+    bounce_threshold PhysX bounce threshold velocity [m/s] (optional, default 0.5, the PhysX default; None: the robot
+                  reference task's value, 0.01): contacts slower than it do not bounce. With 0.01 props resting in a
+                  bowl kept bouncing on GPU until a tomato threw its bowl off the counter (Make-Sandwich)
+    tray_colliders {glob of rigid body paths relative to the scene root: {"wall": m, "floor": m}} (optional): the
+                  bodies' mesh colliders are switched off and replaced by a floor and four walls (boxes) fitted to
+                  the mesh bounds in the body frame, for open containers whose SDF / hull is wrong (the
+                  supermarket's produce crates: an open lattice mesh, its SDF pushed the fruit out and up)
+    solver        PhysX solver of the task: "pgs" (default) or "tgs" (the reference tasks' / Isaac Lab default). On GPU,
+                  TGS let the props resting in piles creep without end (the supermarket's fruit in their crates,
+                  bottles on the shelves: 2-6 cm in 15 s, their friction never held); PGS keeps them at rest
+    settle_steps  physics steps of settle_scene() at startup (optional, default 100; 0: off): props authored inside
+                  each other / their support are pushed apart without gaining speed
 """
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 
@@ -33,6 +61,7 @@ PROJECT_ROOT = os.environ.get("PROJECT_ROOT") or os.path.dirname(os.path.dirname
 SCENE_PRIM = "/World/envs/env_.*/Scene"
 # entities taken over from the robot's reference task scene
 ROBOT_ENTITIES = ("robot", "front_camera", "front_right_camera", "left_wrist_camera", "right_wrist_camera")
+DOME_COLOR = (0.75, 0.75, 0.75)  # dome light color of the reference tasks
 
 
 @configclass
@@ -63,20 +92,1657 @@ def overview_camera_pose(pos, yaw_deg):
     return eye, target
 
 
+def scale_scene_lights(env, env_ids, factor: float = 1.0):
+    """Event (mode "startup"): multiply the intensity of every light of the scene USD by ``factor`` (0: hide them).
+
+    The scene is loaded by reference, so the change is a session-layer opinion; the scene files are not changed."""
+    import omni.usd
+    from pxr import Usd, UsdGeom, UsdLux
+
+    stage = omni.usd.get_context().get_stage()
+    n = skipped = 0
+    for root in stage.GetPrimAtPath("/World/envs").GetChildren():
+        scene = root.GetChild("Scene")
+        if not scene:
+            continue
+        for prim in Usd.PrimRange(scene, Usd.TraverseInstanceProxies()):
+            if not prim.HasAPI(UsdLux.LightAPI):
+                continue
+            if prim.IsInstanceProxy():  # inside an instanceable prim: not editable
+                skipped += 1
+                continue
+            if factor <= 0:
+                UsdGeom.Imageable(prim).MakeInvisible()
+            else:
+                attr = UsdLux.LightAPI(prim).GetIntensityAttr()
+                attr.Set(float(attr.Get() or 0.0) * factor)
+            n += 1
+    what = "switched off" if factor <= 0 else f"scaled x{factor:g}"
+    print(f"[usd_scene] scene lights {what}: {n}" + (f" ({skipped} inside instanceable prims left as they are)" if skipped else ""))
+
+
+def set_ambient_light(env, env_ids, intensity: float = 1.0):
+    """Event (mode "startup"): intensity of the renderer's global ambient light (/rtx/sceneDb/ambientLightIntensity).
+
+    Isaac Lab's rendering presets set it to 1.0: an unshadowed light on every surface, also inside closed rooms
+    (the scene's own lights and the dome light are shadowed). Lower it to let the scene's lights shape the image."""
+    import carb
+
+    carb.settings.get_settings().set_float("/rtx/sceneDb/ambientLightIntensity", float(intensity))
+    print(f"[usd_scene] renderer ambient light intensity {intensity:g}")
+
+
+RENDER_MODE_KEYS = ("rtx:rendermode", "rtx:hydra:rendermode", "renderer:active", "rtx:pathtracing:enabled")
+
+
+def apply_usd_render_settings(env, env_ids, usd_path: str):
+    """Event (mode "startup"): render settings stored in the scene USD (customLayerData ``renderSettings``, e.g.
+    ``rtx:rtpt:maxBounces``) of the wrapper layer and of the layers its root prim references.
+
+    Kit reads these only from the root layer of an opened stage; the task references the scene, so they are applied
+    here. They must be set after the renderer started: its plugin resets /rtx/rtpt/* to the defaults at load,
+    so command-line (--kit_args) or .kit values do not reach them. The wrapper layer wins over referenced layers."""
+    import carb
+    from pxr import Sdf
+
+    layer = Sdf.Layer.FindOrOpen(usd_path)
+    if layer is None:
+        return
+    layers = [layer]
+    for prim in layer.rootPrims:
+        for ref in list(prim.referenceList.prependedItems) + list(prim.referenceList.explicitItems):
+            if ref.assetPath:
+                sub = Sdf.Layer.FindOrOpen(layer.ComputeAbsolutePath(ref.assetPath))
+                if sub is not None:
+                    layers.append(sub)
+    settings = {}
+    for lay in reversed(layers):  # referenced layers first, the wrapper overrides
+        settings.update(dict(lay.customLayerData.get("renderSettings", {})))
+    s = carb.settings.get_settings()
+    skipped = {}
+    for key, value in settings.items():
+        if key in RENDER_MODE_KEYS or key.endswith(":rendermode"):  # the simulation keeps the real-time renderer
+            skipped[key] = value
+            continue
+        s.set("/" + key.replace(":", "/"), value)
+    if settings:
+        print(f"[usd_scene] render settings from the scene USD: { {k: v for k, v in settings.items() if k not in skipped} }"
+              + (f"; not applied (render mode, the simulation keeps the real-time renderer): {skipped}" if skipped else ""))
+
+
+def articulated_bodies(prims) -> set:
+    """Paths of the rigid bodies that belong to an articulation (``prims``: the prims of a scene).
+
+    The ArticulationRootAPI is often on the world FixedJoint of a piece of furniture (".../counter/fix_to_world"),
+    not above its bodies (".../counter/geom/..."), so the bodies are found through the joints: from the root (the
+    bodies of a root joint, or the bodies at / below a root prim) over every enabled joint not excluded from the
+    articulation."""
+    from pxr import UsdPhysics
+
+    def body_of(prim):
+        q = prim
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return q.GetPath()
+            q = q.GetParent()
+        return None
+
+    stage = prims[0].GetStage() if prims else None
+    edges, roots = {}, []
+    for p in prims:
+        if p.IsA(UsdPhysics.Joint):
+            j = UsdPhysics.Joint(p)
+            if p.GetAttribute("physics:jointEnabled").Get() is False or j.GetExcludeFromArticulationAttr().Get():
+                continue
+            ends = [body_of(stage.GetPrimAtPath(t)) for t in j.GetBody0Rel().GetTargets() + j.GetBody1Rel().GetTargets()]
+            ends = [e for e in ends if e is not None]
+            for a in ends:
+                for b in ends:
+                    if a != b:
+                        edges.setdefault(a, set()).add(b)
+            if p.HasAPI(UsdPhysics.ArticulationRootAPI):
+                roots.extend(ends)
+        elif p.HasAPI(UsdPhysics.ArticulationRootAPI):
+            roots.extend(q.GetPath() for q in prims if q.GetPath().HasPrefix(p.GetPath()) and q.HasAPI(UsdPhysics.RigidBodyAPI))
+    seen, todo = set(), list(roots)
+    while todo:
+        b = todo.pop()
+        if b in seen:
+            continue
+        seen.add(b)
+        todo.extend(edges.get(b, ()))
+    return seen
+
+
+def settle_scene(env, env_ids, steps: int = 100, quiet_speed: float = 0.02, free_steps: int = 400):
+    """Event (mode "startup"): let the props of the scene USD settle before the task starts.
+
+    Scene USDs place props by their visual meshes: some start inside their support or inside each other (a book
+    3 cm inside the back panel of its bookcase, a pot inside a pan). PhysX pushes them apart in the first steps and
+    the push stays as velocity: the props are launched (Make-Sandwich on GPU: bowl 8 m/s, tomatoes land metres
+    away). Here the simulation is stepped up to ``steps`` times and the velocity of every dynamic body of the
+    scene is cleared after each step: overlaps are resolved by position only. The robot (and the other Isaac Lab
+    assets) is held at its default state meanwhile. Stops early once no body is faster than ``quiet_speed`` [m/s]
+    for 10 steps in a row. Then up to ``free_steps`` steps run freely (props roll / tip into a rest pose) until no
+    body is faster than ``quiet_speed`` for 20 steps."""
+    import numpy as np
+    import omni.usd
+    import warp as wp
+    from pxr import Usd, UsdPhysics
+
+    if steps <= 0:
+        return
+    stage = omni.usd.get_context().get_stage()
+    paths = []
+    for root in stage.GetPrimAtPath("/World/envs").GetChildren():
+        scene = root.GetChild("Scene")
+        if not scene:
+            continue
+        prims = list(Usd.PrimRange(scene, Usd.TraverseInstanceProxies()))
+        # articulation links are left out (the tensor API cannot set the velocity of non-root links)
+        arti = articulated_bodies(prims)
+        for prim in prims:
+            if (prim.HasAPI(UsdPhysics.RigidBodyAPI) and not prim.GetAttribute("physics:kinematicEnabled").Get()
+                    and prim.GetAttribute("physics:rigidBodyEnabled").Get() is not False
+                    and prim.GetPath() not in arti):
+                paths.append(str(prim.GetPath()))
+    if not paths:
+        return
+    try:
+        view = env.sim.physics_manager.backend.simulation_view.create_rigid_body_view(paths)
+    except Exception as e:  # no tensor API (other physics backend)
+        print(f"[usd_scene] settle: skipped ({e})")
+        return
+    if not view.count:
+        return
+
+    def numpy(a):
+        return a.numpy() if hasattr(a, "numpy") else a.cpu().numpy()
+
+    all_envs = torch.arange(env.num_envs, device=str(env.device))
+    start = numpy(view.get_transforms()).reshape(-1, 7).copy()  # as authored (+ SPEC prop_offsets)
+    p0 = start[:, :3].copy()
+    indices = zeros = None
+    quiet = n = 0
+    for n in range(1, int(steps) + 1):
+        base_mdp.reset_scene_to_default(env, all_envs)
+        env.sim.step(render=False)
+        vel = view.get_velocities()
+        if zeros is None:
+            if isinstance(vel, wp.array):
+                zeros = wp.zeros_like(vel)
+                indices = wp.array(np.arange(view.count, dtype=np.int32), dtype=wp.int32, device=vel.device)
+            else:
+                zeros = vel * 0
+                indices = torch.arange(view.count, dtype=torch.int32, device=vel.device)
+        speed = float(np.abs(numpy(vel).reshape(-1, 6)[:, :3]).max())
+        view.set_velocities(zeros, indices)
+        quiet = quiet + 1 if speed < quiet_speed else 0
+        if quiet >= 10:
+            break
+    # free run: props whose authored pose is not a rest pose of their collider (round fruit, a mushroom on its
+    # side) roll / tip over into one; they come to rest before the task starts
+    m = quiet = 0
+    for m in range(1, int(free_steps) + 1):
+        base_mdp.reset_scene_to_default(env, all_envs)
+        env.sim.step(render=False)
+        speed = float(np.abs(numpy(view.get_velocities()).reshape(-1, 6)[:, :3]).max())
+        quiet = quiet + 1 if speed < quiet_speed else 0
+        if quiet >= 20:
+            break
+    if free_steps:
+        view.set_velocities(zeros, indices)
+    base_mdp.reset_scene_to_default(env, all_envs)
+    _remember_scene_rest(env, view, paths)
+    # what settling did to every prop: read by the scene check (tools/usd_task/check.py)
+    env._usd_scene_settle = {"paths": list(paths), "start": start, "end": numpy(view.get_transforms()).reshape(-1, 7).copy()}
+    d = np.linalg.norm(numpy(view.get_transforms()).reshape(-1, 7)[:, :3] - p0, axis=1)
+    print(f"[usd_scene] settle: {view.count} bodies, {n} steps (velocities cleared) + {m} free steps, "
+          f"{int((d > 0.005).sum())} moved more than 5 mm (largest {1000 * float(d.max()):.0f} mm)")
+
+
+def _prop_joint_groups(prims, paths):
+    """Joint connectivity of the props ``paths`` (``prims``: every prim of the scenes): (group [N] int - props joined
+    by enabled joints share a number, anchored [N] bool - the group is jointed to something that is not one of the
+    props: the world, a static / kinematic body, an articulation link)."""
+    import numpy as np
+    from pxr import UsdPhysics
+
+    index = {q: k for k, q in enumerate(paths)}
+    parent = list(range(len(paths)))
+
+    def find(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def body_of(prim):
+        q = prim
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return str(q.GetPath())
+            q = q.GetParent()
+        return None
+
+    stage = prims[0].GetStage() if prims else None
+    anchored = set()
+    for q in prims:
+        if not q.IsA(UsdPhysics.Joint) or q.GetAttribute("physics:jointEnabled").Get() is False:
+            continue
+        joint = UsdPhysics.Joint(q)
+        ends = []
+        for rel in (joint.GetBody0Rel(), joint.GetBody1Rel()):
+            targets = rel.GetTargets()
+            ends += [index.get(body_of(stage.GetPrimAtPath(t))) for t in targets] if targets else [None]  # no target: the world
+        inside = [e for e in ends if e is not None]
+        if len(inside) < len(ends):
+            anchored.update(inside)
+        for a, b in zip(inside, inside[1:]):
+            parent[find(a)] = find(b)
+    group = np.array([find(k) for k in range(len(paths))], dtype=np.int64)
+    roots = {find(k) for k in anchored}
+    return group, np.array([g in roots for g in group], dtype=bool)
+
+
+def _scene_prop_view(env):
+    """(tensor rigid-body view, prim paths, joint group [N], anchored [N]) of the movable props of the scene USD in
+    every environment (no articulation links, no kinematic bodies), or (None, [], None, None) without a scene /
+    without the tensor API. Joint groups: _prop_joint_groups."""
+    import omni.usd
+    from pxr import Usd, UsdPhysics
+
+    stage = omni.usd.get_context().get_stage()
+    envs = stage.GetPrimAtPath("/World/envs")
+    paths, every = [], []
+    for root in (envs.GetChildren() if envs else []):
+        scene = root.GetChild("Scene")
+        if not scene:
+            continue
+        prims = list(Usd.PrimRange(scene, Usd.TraverseInstanceProxies()))
+        every += prims
+        arti = articulated_bodies(prims)
+        for prim in prims:
+            if (prim.HasAPI(UsdPhysics.RigidBodyAPI) and not prim.GetAttribute("physics:kinematicEnabled").Get()
+                    and prim.GetAttribute("physics:rigidBodyEnabled").Get() is not False
+                    and prim.GetPath() not in arti):
+                paths.append(str(prim.GetPath()))
+    if not paths:
+        return None, [], None, None
+    try:
+        view = env.sim.physics_manager.backend.simulation_view.create_rigid_body_view(paths)
+    except Exception as e:  # no tensor API (other physics backend)
+        print(f"[usd_scene] scene props: no tensor view ({e})")
+        return None, [], None, None
+    if view.count != len(paths):
+        return None, [], None, None
+    group, anchored = _prop_joint_groups(every, paths)
+    return view, paths, group, anchored
+
+
+def _remember_scene_rest(env, view, paths, group=None, anchored=None) -> None:
+    """Keep the props' present poses as the scene's rest state (what a reset brings back). Only numbers are kept:
+    a tensor view dies with the physics view it came from (env.sim.reset() at start-up). ``group`` / ``anchored``:
+    _prop_joint_groups of the paths (found here when not given)."""
+    import numpy as np
+    import omni.usd
+    from pxr import Usd
+
+    tr = view.get_transforms()
+    rest = np.array(tr.numpy() if hasattr(tr, "numpy") else tr.cpu().numpy(), dtype=np.float32).reshape(-1, 7)
+    env_of = np.array([int(p.split("/env_")[1].split("/")[0]) if "/env_" in p else 0 for p in paths])
+    if group is None:
+        envs = omni.usd.get_context().get_stage().GetPrimAtPath("/World/envs")
+        every = [q for root in (envs.GetChildren() if envs else []) if root.GetChild("Scene")
+                 for q in Usd.PrimRange(root.GetChild("Scene"), Usd.TraverseInstanceProxies())]
+        group, anchored = _prop_joint_groups(every, list(paths))
+    env._usd_scene_rest = {"paths": list(paths), "rest": rest, "env_of": env_of, "view": None, "owner": None,
+                           "group": group, "anchored": anchored}
+
+
+RESTORE_MOVED = (5e-4, 0.2)  # [m, deg] a prop farther than this from its rest pose is put back; the others are left alone
+RESTORE_PARK = (50.0, 3.0)  # [m] height / grid spacing of the place the moved props wait at for one physics step
+
+
+def _write_scene_rest(env, st, ids) -> int:
+    """Put the props ``ids`` that are not at their rest pose back, at rest; returns how many.
+
+    Two physics states, one step apart. Writing the rest pose directly is not enough on GPU PhysX: a prop that keeps
+    touching the same support (a plate pushed 13 cm over its table) keeps the contact patch of the pose it was moved
+    from, and its friction anchors drag the prop back there at ~1 cm/s (Make-Sandwich, 2026-11-27: back at the pushed
+    pose 12 s after the reset). So the moved props first go far away (their contacts end), the physics steps once,
+    and then they are written to their rest poses. Props that did not move are not touched: they stay asleep in
+    their piles.
+
+    Props joined by joints are one group: if one moved, all go back, and they are parked together (one offset: the
+    joints stay satisfied). A group jointed to something that is not a prop (a shelf of a fridge on the cabinet, a
+    lid on a fixed counter) is never parked - its rest poses are written directly: parked on their own, such bodies
+    are torn off their joints (the supermarket's fridge burst and its cans flew 2 km, bottle + lid pairs landed on
+    the ceiling, 2026-11-27)."""
+    import numpy as np
+    import warp as wp
+
+    owner = env.sim.physics_manager.backend.simulation_view
+    if st["view"] is None or st["owner"] is not owner:  # first use / the physics view was rebuilt
+        st["view"] = owner.create_rigid_body_view(st["paths"])
+        st["owner"] = owner
+        if st["view"].count != len(st["paths"]):
+            raise RuntimeError(f"{st['view'].count} of {len(st['paths'])} scene bodies in the physics view")
+    view = st["view"]
+    cur = view.get_transforms()
+    vel = view.get_velocities()
+    is_wp = isinstance(cur, wp.array)
+    now = np.array(cur.numpy() if is_wp else cur.cpu().numpy(), dtype=np.float32).reshape(-1, 7)
+    ids = np.asarray(ids, dtype=np.int64)
+    rest, group, anchored = st["rest"], st["group"], st["anchored"]
+    dist = np.linalg.norm(now[ids, :3] - rest[ids, :3], axis=1)
+    ang = np.degrees(2.0 * np.arccos(np.clip(np.abs(np.sum(now[ids, 3:] * rest[ids, 3:], axis=1)), 0.0, 1.0)))
+    off = ids[(dist > RESTORE_MOVED[0]) | (ang > RESTORE_MOVED[1])]
+    if not len(off):
+        return 0
+    moved = ids[np.isin(group[ids], np.unique(group[off]))]  # with the rest of their joint groups
+
+    def write(which, rows):
+        which = np.asarray(which, dtype=np.int32)
+        full = now.copy()
+        full[which] = rows
+        if is_wp:
+            idx = wp.array(which, dtype=wp.int32, device=cur.device)
+            view.set_transforms(wp.array(full.reshape(cur.shape), dtype=cur.dtype, device=cur.device), idx)
+            view.set_velocities(wp.zeros_like(vel), idx)
+        else:
+            idx = torch.as_tensor(which, dtype=torch.int32, device=cur.device)
+            view.set_transforms(torch.as_tensor(full, dtype=cur.dtype, device=cur.device).reshape(cur.shape), idx)
+            view.set_velocities(vel * 0, idx)
+
+    free = moved[~anchored[moved]]
+    if len(free):
+        slots = {g: k for k, g in enumerate(np.unique(group[free]))}
+        k = np.array([slots[g] for g in group[free]])
+        side = int(np.ceil(np.sqrt(len(slots))))
+        park = rest[free].copy()
+        park[:, 0] += RESTORE_PARK[1] * (k % side)
+        park[:, 1] += RESTORE_PARK[1] * (k // side)
+        park[:, 2] += RESTORE_PARK[0]
+        write(free, park)
+        env.sim.step(render=False)
+    write(moved, rest[moved])
+    return int(len(moved))
+
+
+def restore_all_scene_props(env) -> int:
+    """restore_scene_props for every environment (the DDS reset commands)."""
+    return restore_scene_props(env, None)
+
+
+def restore_scene_props(env, env_ids) -> int:
+    """Event (mode "reset") and reset command: put the movable props of the scene USD (goods, fruit, baskets, ...)
+    back where they rested when the task started, at rest. Isaac Lab's scene reset only knows the registered assets
+    (robot, task objects): without this a reset left a knocked-over scene as it was (apples pushed out of their
+    basket stayed there, 2026-11-27). Without a recorded rest state (no settle_scene) the first call records it.
+    Never raises: a failure is printed and the reset goes on. Returns the number of bodies restored."""
+    import numpy as np
+
+    try:
+        st = getattr(env, "_usd_scene_rest", None)
+        if st is None:
+            if getattr(env, "_usd_scene_rest_failed", False):
+                return 0
+            view, paths, group, anchored = _scene_prop_view(env)
+            if view is None:
+                env._usd_scene_rest_failed = True
+                return 0
+            _remember_scene_rest(env, view, paths, group, anchored)
+            return 0
+        if env_ids is None or isinstance(env_ids, slice):
+            ids = np.arange(len(st["env_of"]))
+        else:
+            want = set(int(i) for i in (env_ids.tolist() if hasattr(env_ids, "tolist") else env_ids))
+            ids = np.nonzero([e in want for e in st["env_of"]])[0]
+        if not len(ids):
+            return 0
+        return _write_scene_rest(env, st, ids)
+    except Exception as e:  # noqa: BLE001 - a reset must not stop the simulation
+        print(f"[usd_scene] scene props not restored ({type(e).__name__}: {e})")
+        st = getattr(env, "_usd_scene_rest", None)
+        if st is not None:
+            st["view"] = None  # rebuilt at the next reset
+        return 0
+
+
+def spawn_scene_with_physics_fixes(prim_path, cfg, *args, physics_fixes=None, prop_offsets=None, box_colliders=None,
+                                   tray_colliders=None, **kwargs):
+    """UsdFileCfg spawner of the scene: spawn_from_usd, then stabilize_scene_physics() on the spawned scene (before
+    PhysX parses the stage; an Isaac Lab "prestartup" event is not allowed with replicated physics)."""
+    from isaaclab.sim.spawners.from_files import spawn_from_usd
+
+    prim = spawn_from_usd(prim_path, cfg, *args, **kwargs)
+    if prop_offsets:
+        offset_props(prim, prop_offsets)
+    if box_colliders:
+        replace_colliders_with_boxes(prim, box_colliders)
+    if tray_colliders:
+        replace_colliders_with_trays(prim, tray_colliders)
+    if physics_fixes is not False:
+        stabilize_scene_physics(prim, **(physics_fixes or {}))
+    return prim
+
+
+def _physics_material(prims):
+    """The physics material bound to the first of ``prims`` that has one (or None)."""
+    from pxr import UsdShade
+
+    for p in prims:
+        m, _ = UsdShade.MaterialBindingAPI(p).ComputeBoundMaterial("physics")
+        if m:
+            return m
+    return None
+
+
+def _make_box_collider(stage, path, matrix, material=None):
+    """Invisible unit cube collider at ``path`` with the transform ``matrix`` (its parent's frame)."""
+    from pxr import UsdGeom, UsdPhysics, UsdShade
+
+    cube = UsdGeom.Cube.Define(stage, path)
+    cube.CreateSizeAttr(1.0)
+    cube.MakeInvisible()
+    cube.AddTransformOp().Set(matrix)
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    if material is not None:
+        UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(material, UsdShade.Tokens.weakerThanDescendants, "physics")
+    return cube
+
+
+def _disable_body_colliders(body) -> list:
+    """Switch off the collision of a rigid body's own colliders (not those of bodies below it); an instanceable
+    body is made editable first (instanceable off, a session opinion). Returns the colliders."""
+    from pxr import Usd, UsdPhysics
+
+    from pxr import Gf, UsdGeom
+
+    if body.IsInstance():
+        body.SetInstanceable(False)
+    out = []
+    for p in Usd.PrimRange(body):
+        if p == body or not p.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        q = p.GetParent()
+        while q != body and not q.HasAPI(UsdPhysics.RigidBodyAPI):
+            q = q.GetParent()
+        if q == body and not p.IsInstanceProxy():
+            out.append(p)
+    # the mass properties authored on the colliders move to the body (a switched-off collider gives none: the
+    # counter's carcass link was left without mass / inertia and its articulation turned NaN)
+    mass_attr = body.GetAttribute("physics:mass")
+    if not (mass_attr and mass_attr.Get() and mass_attr.Get() > 0):
+        with_mass = [c for c in out if c.HasAPI(UsdPhysics.MassAPI) and (c.GetAttribute("physics:mass").Get() or 0) > 0]
+        if with_mass:
+            to_body = UsdGeom.Xformable(body).ComputeLocalToWorldTransform(0).GetInverse()
+            total, com, inertia, axes = 0.0, Gf.Vec3d(0.0), Gf.Vec3d(0.0), None
+            for c in with_mass:
+                m = float(c.GetAttribute("physics:mass").Get())
+                cm = c.GetAttribute("physics:centerOfMass").Get()
+                to_b = UsdGeom.Xformable(c).ComputeLocalToWorldTransform(0) * to_body
+                pos = to_b.Transform(Gf.Vec3d(*cm)) if cm is not None and all(abs(float(x)) < 1e30 for x in cm) \
+                    else to_b.Transform(Gf.Vec3d(0.0))
+                total += m
+                com += pos * m
+                di = c.GetAttribute("physics:diagonalInertia").Get()
+                if di is not None and min(di) > 0:
+                    inertia += Gf.Vec3d(*di)
+                    axes = axes or c.GetAttribute("physics:principalAxes").Get()
+            api = UsdPhysics.MassAPI.Apply(body)
+            api.CreateMassAttr().Set(total)
+            api.CreateCenterOfMassAttr().Set(Gf.Vec3f(*(com / total)))
+            if inertia != Gf.Vec3d(0.0):
+                api.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(*inertia))
+                if axes is not None:
+                    api.CreatePrincipalAxesAttr().Set(axes)
+    for p in out:
+        UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
+    return out
+
+
+def replace_colliders_with_trays(scene, trays: dict) -> None:
+    """SPEC "tray_colliders": rigid bodies matching a glob get a floor and four walls (boxes, ``wall`` / ``floor``
+    thick) fitted to the bounds of their mesh colliders in the body frame, instead of those colliders."""
+    import fnmatch
+
+    import numpy as np
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    root = str(scene.GetPath()) + "/"
+    for pattern, opt in trays.items():
+        wall, floor = float((opt or {}).get("wall", 0.004)), float((opt or {}).get("floor", 0.004))
+        bodies = [p for p in Usd.PrimRange(scene, Usd.TraverseInstanceProxies())
+                  if p.HasAPI(UsdPhysics.RigidBodyAPI) and fnmatch.fnmatch(str(p.GetPath())[len(root):], pattern.strip("/"))]
+        n = 0
+        for body in bodies:
+            body = scene.GetStage().GetPrimAtPath(body.GetPath())  # re-fetch: an instance proxy is not editable
+            if body.IsInstanceProxy():
+                continue
+            cols = _disable_body_colliders(body)
+            to_body = UsdGeom.Xformable(body).ComputeLocalToWorldTransform(0).GetInverse()
+            pts = []
+            for c in cols:
+                if c.IsA(UsdGeom.Mesh) and UsdGeom.Mesh(c).GetPointsAttr().Get():
+                    m = UsdGeom.Xformable(c).ComputeLocalToWorldTransform(0) * to_body
+                    P = np.asarray(UsdGeom.Mesh(c).GetPointsAttr().Get(), dtype=np.float64)
+                    pts.append(np.c_[P, np.ones(len(P))] @ np.array(m)[:, :3])
+            if not pts:
+                continue
+            P = np.concatenate(pts)
+            lo, hi = P.min(0), P.max(0)
+            # body axis closest to the world up: the floor is at its low end (high end if it points down)
+            up_w = np.array(UsdGeom.Xformable(body).ComputeLocalToWorldTransform(0))[:3, :3]  # rows: body axes in world
+            ax = int(np.argmax(np.abs(up_w[:, 2])))
+            down_low = up_w[ax, 2] > 0
+            sides = [i for i in range(3) if i != ax]
+            boxes = []
+            fl_lo, fl_hi = lo.copy(), hi.copy()
+            if down_low:
+                fl_hi[ax] = lo[ax] + floor
+            else:
+                fl_lo[ax] = hi[ax] - floor
+            boxes.append((fl_lo, fl_hi))
+            for i in sides:
+                for end in (0, 1):
+                    b_lo, b_hi = lo.copy(), hi.copy()
+                    if end == 0:
+                        b_hi[i] = lo[i] + wall
+                    else:
+                        b_lo[i] = hi[i] - wall
+                    boxes.append((b_lo, b_hi))
+            mat = _physics_material(cols)
+            for k, (b_lo, b_hi) in enumerate(boxes):
+                _make_box_collider(scene.GetStage(), body.GetPath().AppendChild(f"TrayCollider_{k}"),
+                                   Gf.Matrix4d().SetScale(Gf.Vec3d(*(b_hi - b_lo)))
+                                   * Gf.Matrix4d().SetTranslate(Gf.Vec3d(*((b_lo + b_hi) / 2))), mat)
+            n += 1
+        print(f"[usd_scene] tray colliders {pattern}: {n} bodies (floor {floor * 1000:g} mm, walls {wall * 1000:g} mm)")
+
+
+def _jointed_bodies(scene, start) -> set:
+    """Paths of the rigid bodies connected to the body ``start`` through enabled joints (``start`` included)."""
+    from pxr import Usd, UsdPhysics
+
+    stage = scene.GetStage()
+
+    def body_of(path):
+        q = stage.GetPrimAtPath(path)
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return q.GetPath()
+            q = q.GetParent()
+        return None
+
+    edges = {}
+    for p in Usd.PrimRange(scene, Usd.TraverseInstanceProxies()):
+        if p.IsA(UsdPhysics.Joint) and p.GetAttribute("physics:jointEnabled").Get() is not False:
+            j = UsdPhysics.Joint(p)
+            ends = [b for b in (body_of(t) for t in j.GetBody0Rel().GetTargets() + j.GetBody1Rel().GetTargets()) if b]
+            for a in ends:
+                edges.setdefault(a, set()).update(e for e in ends if e != a)
+    seen, todo = set(), [start]
+    while todo:
+        b = todo.pop()
+        if b not in seen:
+            seen.add(b)
+            todo.extend(edges.get(b, ()))
+    return seen
+
+
+def replace_colliders_with_boxes(scene, boxes: dict) -> None:
+    """SPEC "box_colliders": switch off the mesh colliders of a rigid body and give it box colliders instead
+    ([xmin, ymin, zmin, xmax, ymax, zmax] in the scene frame). A body fixed to the world (kinematic, or held by a
+    world FixedJoint: the root of fixed furniture) gets static boxes next to it, outside its articulation: boxes
+    on the root link of the kitchen counter's articulation made its drawers NaN with the PhysX default solver
+    iterations. Other bodies get the boxes as their own colliders."""
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    stage = scene.GetStage()
+    scene_xf = UsdGeom.Xformable(scene).ComputeLocalToWorldTransform(0)
+    world_fixed = set()
+    for p in Usd.PrimRange(scene):
+        if p.IsA(UsdPhysics.FixedJoint) and p.GetAttribute("physics:jointEnabled").Get() is not False:
+            j = UsdPhysics.Joint(p)
+            b0, b1 = j.GetBody0Rel().GetTargets(), j.GetBody1Rel().GetTargets()
+            if bool(b0) != bool(b1):
+                world_fixed.add((b0 or b1)[0])
+    for k, (rel, lst) in enumerate(boxes.items()):
+        body = scene.GetPrimAtPath(scene.GetPath().AppendPath(rel.strip("/")))
+        if not body or not body.HasAPI(UsdPhysics.RigidBodyAPI):
+            print(f"[usd_scene] box colliders: {rel} is not a rigid body")
+            continue
+        cols = _disable_body_colliders(body)
+        off, mat = len(cols), _physics_material(cols)
+        static = bool(body.GetAttribute("physics:kinematicEnabled").Get()) or body.GetPath() in world_fixed
+        linked = []
+        if static:  # boxes in the scene frame, under the scene root
+            parent = UsdGeom.Xform.Define(stage, scene.GetPath().AppendChild(f"BoxColliders_{k}")).GetPrim()
+            to_parent = Gf.Matrix4d(1.0)
+            # the bodies jointed to it (drawers, doors) do not collide with the boxes, as with the body itself
+            # (articulation self collisions); their hulls reach into the boxes, the drawers turned NaN
+            linked = sorted(_jointed_bodies(scene, body.GetPath()) - {body.GetPath()})
+        else:  # boxes in the body frame
+            parent = body
+            to_parent = (UsdGeom.Xformable(body).ComputeLocalToWorldTransform(0) * scene_xf.GetInverse()).GetInverse()
+        for i, b in enumerate(lst):
+            lo, hi = Gf.Vec3d(*b[:3]), Gf.Vec3d(*b[3:])
+            box = Gf.Matrix4d().SetScale(hi - lo) * Gf.Matrix4d().SetTranslate((lo + hi) / 2)
+            cube = _make_box_collider(stage, parent.GetPath().AppendChild(f"BoxCollider_{i}"), box * to_parent, mat)
+            if linked:
+                UsdPhysics.FilteredPairsAPI.Apply(cube.GetPrim()).CreateFilteredPairsRel().SetTargets(linked)
+        print(f"[usd_scene] box colliders {rel}: {len(lst)} {'static ' if static else ''}boxes, {off} mesh colliders off")
+
+
+def offset_props(scene, offsets: dict) -> None:
+    """Move props of the spawned scene by [dx, dy, dz] in their parent's frame (SPEC "prop_offsets")."""
+    from pxr import Gf, UsdGeom
+
+    for rel, d in offsets.items():
+        prim = scene.GetPrimAtPath(scene.GetPath().AppendPath(rel.strip("/")))
+        if not prim or not prim.IsA(UsdGeom.Xformable):
+            print(f"[usd_scene] prop offset: {rel} not found")
+            continue
+        xf = UsdGeom.Xformable(prim)
+        ops = xf.GetOrderedXformOps()
+        d = Gf.Vec3d(*(float(v) for v in d))
+        if ops and ops[0].GetOpType() == UsdGeom.XformOp.TypeTranslate:
+            ops[0].Set(Gf.Vec3d(ops[0].Get() or Gf.Vec3d(0.0)) + d)
+        else:  # outermost op: a translation in the parent's frame
+            op = xf.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, "propOffset")
+            op.Set(d)
+            xf.SetXformOpOrder([op] + ops)
+        print(f"[usd_scene] prop offset {rel}: {tuple(round(v, 3) for v in d)}")
+
+
+def stabilize_scene_physics(scene, anchor_fixed_bodies: bool = True, max_depenetration_velocity: float = 1.0,
+                            articulation_self_collisions: bool | None = None, angular_damping: float | None = 3.0,
+                            damping_max_size: float = 0.4,
+                            max_joint_mass_ratio: float | None = 10.0, box_static_hulls: bool = True, box_min_size: float = 0.0,
+                            shrink_wrap_decomposition: bool = False, decomposition_voxels: int | None = None,
+                            fix_mass_properties: bool = True, fix_joint_frames: bool = True,
+                            convex_sdf_props: bool = True, hull_facet_points: int = 12, merge_welded: bool = True,
+                            hull_flat_base: bool = True, hull_hug: float = 0.32, prop_colliders: dict | None = None):
+    """Corrections on the spawned scene prim that keep the props of an arbitrary scene USD at rest (before PhysX
+    parses the stage; opinions on the stage's edit target, the scene files are not changed). Props the scene
+    authors inside each other are resolved at startup by settle_scene().
+
+    * anchor_fixed_bodies: a dynamic rigid body fixed to the world by an enabled FixedJoint (furniture / appliances
+      with doors: washing machine, cabinet body, door frame, toilet, ...) becomes kinematic and the joint is
+      disabled. Outside an articulation the joint is solved iteratively (a soft constraint): the body sags and
+      jitters by millimetres under its door and the props on it, and these slide off (bar soap on the washing
+      machine of Make-Sandwich: 0.6 m in 15 s, then down to the floor). Bodies of articulations are left alone:
+      there a world FixedJoint is an exact fixed base.
+    * max_depenetration_velocity [m/s]: for dynamic bodies that do not set it (PhysX default: unlimited). Props
+      authored slightly inside their support are otherwise pushed out with a kick and start to slide; 1.0 is the
+      value the SimReady assets set where they set it. <= 0: leave unset.
+    * articulation_self_collisions: enabledSelfCollisions of the scene's articulations that do not set it (PhysX
+      default: on). None (default): leave as authored (turning them off did not stop the supermarket's shopping
+      baskets from falling through the floor on GPU).
+    * angular_damping / damping_max_size: for dynamic props outside articulations up to damping_max_size [m] that
+      set less (PhysX default 0.05). PhysX has no rolling resistance: round props (oranges, kiwis in a crate) that
+      start to roll do not stop; 3.0 lets a spin decay to 1/e in a third of a second. With 1.0 props lying in an
+      SDF crate kept rocking (the supermarket's mushrooms swung by 14 deg; still with 3.0 and 5.0). None: unset.
+    * max_joint_mass_ratio: joints between two dynamic bodies outside articulations are solved iteratively and
+      stretch when the masses differ a lot (PhysX recommends <= 10): the light body's authored mass (and inertia)
+      is raised to heavy / ratio. The supermarket's ketchup bottles stand on their 10 g lid, welded to the 550 g
+      bottle by a FixedJoint: the joint stretched, the bottles fell 1.2 m on CPU. None: leave the masses.
+    * box_static_hulls / box_min_size: static mesh colliders that are axis-aligned boxes with a world edge of at
+      least box_min_size m (default 0: all of them - floor, walls, shelf boards, table tops) collide as a box
+      (_box_static_hulls).
+    * shrink_wrap_decomposition (default off): convexDecomposition colliders that do not set shrinkWrap get it. The
+      hulls are built from a voxel grid of the mesh and overshoot it by about two voxels (35 mm above the 3 m
+      kitchen counter of Make-Sandwich): props on the furniture start inside the collider (settle_scene() resolves
+      it). shrinkWrap projects the hull vertices back onto the mesh, but hollow furniture then gets hulls as thin
+      as its shell (the counter's top is 2 mm: a pan pressed through it), some hulls no longer cook for GPU
+      collision (supermarket shopping baskets: CPU fallback) and the decompositions are cooked again (minutes).
+      Measured on GPU it did not reduce the props that move (Make-Sandwich 10 vs 15, supermarket 75 vs 75 > 5 mm).
+    * fix_mass_properties: free props whose effective centre of mass lies more than 20 % of their size off the
+      centre of their collider bounds get the centre of the bounds; an effective inertia off by more than 10x from
+      the one of their bounds gets that one (_fix_mass_properties). SimReady produce authors the collider mass
+      properties wrongly: an avocado's centre of mass at 75 % of its height (it rolled over and climbed out of its
+      crate), a lemon's 1.6 cm off centre with a 23 kg inertia scaled to its 0.12 kg, cans and bottles at 80 % of
+      their height. Bodies on a joint keep their inertia.
+    * fix_joint_frames: joints outside articulations whose two frames do not meet at the authored poses (PhysX:
+      "joint with disjointed body transforms", it snaps the bodies together) or whose bodies are named through a
+      child prim get their body targets set to the rigid bodies and their frames recomputed: body0's frame is kept,
+      body1's is moved onto it (_fix_joint_frames). The supermarket's milk bottles: the cap joint 2.8 mm apart,
+      cap and bottle crept 2 cm on the shelf.
+    * convex_sdf_props / hull_hug: small dynamic props (< 0.4 m) with an SDF collider whose convex hull hugs the mesh
+      (every hull face within hull_hug of the smallest size of the mesh surface, default 0.32: cans, bottles, fruit,
+      bread, bags of chips; not crates, caps or fridge parts) collide with their convex hull (_convex_sdf_props).
+      On GPU an SDF prop standing on a flat shelf walks and rocks: the supermarket's drink bottles slid off the wall
+      shelf, fruit crept in their crates, bags of chips (0.25) swung by 6 - 14 deg without end.
+      A hull with more than 60 vertices is replaced by a 60-point hull that keeps its flat faces
+      (_gpu_hull_points; hull_facet_points per face): PhysX's own reduction to the GPU limit of 64 vertices removes
+      the base of cans and bottles, which then tip over at the first step.
+    * prop_colliders {glob of prop paths relative to the scene root: "hull" | "sdf"}: the collider of these props
+      whatever the rule above says. Written by the scene check of tools/create_usd_task.py, which runs a product
+      that does not rest with the other collider and keeps what it measured to be at rest, e.g.
+      {"Products/produce/food_produce_banana_c01_*": "hull"}.
+    * hull_flat_base: the hull of a prop that stands (its lowest millimetre, 1 % of its height, covers 30 % of its
+      footprint or more) gets that base as one flat face in its authored pose (_hull_base). Scanned products have an
+      uneven bottom: their hull stood on a ridge and rocked by 5 - 7 deg from facet to facet for ever, knocking
+      against its neighbours (the supermarket's syrup bottles, cracker and coffee boxes).
+    * merge_welded: a prop made of several dynamic bodies welded by fixed joints (a bottle and its cap, a jar and its
+      lid) becomes ONE rigid body on the Xform above its parts, with the summed mass; the joints are switched off
+      (_merge_welded_bodies). Its colliders then become hulls as above, decided by its largest part with a wider
+      limit (0.4: the cap is hollow, a squeeze bottle has a waist). Outside an articulation a fixed joint is solved
+      iteratively - a soft constraint on the GPU: the 10 g cap swung against the bottle (milk, ketchup: the cap
+      travelled 20 - 30 mm back and forth, the bottle rocked by 4 - 6 deg without end), and props of several bodies
+      had to keep their SDF colliders, which rock on their own. Supermarket, 2026-11-27: 110 of 1542 props kept
+      moving at rest before, 6 of 1308 with the three settings above. (An earlier version that only copied the
+      colliders to the main body and kept the parts as jointed bodies was worse: bottles fell off the shelf.)
+    * decomposition_voxels: voxelResolution of the convex decompositions that do not set it (None: PhysX default).
+    """
+    from pxr import Sdf, Usd, UsdPhysics
+
+    stage = scene.GetStage()
+    anchored = depen = skipped_arti = 0
+    prims = [p for p in Usd.PrimRange(scene) if not p.IsInstanceProxy()]
+    arti_bodies = articulated_bodies(prims)
+
+    welded = (0, 0, set())
+    if merge_welded:  # first: everything below sees the scene with one body per welded prop
+        welded = _merge_welded_bodies(scene, list(Usd.PrimRange(scene, Usd.TraverseInstanceProxies())), arti_bodies)
+        if welded[0]:
+            prims = [p for p in Usd.PrimRange(scene) if not p.IsInstanceProxy()]
+            arti_bodies = articulated_bodies(prims)
+
+    def in_articulation(path):
+        return path in arti_bodies
+
+    if anchor_fixed_bodies:
+        for joint in prims:
+            if not joint.IsA(UsdPhysics.FixedJoint) or joint.GetAttribute("physics:jointEnabled").Get() is False:
+                continue
+            j = UsdPhysics.Joint(joint)
+            b0, b1 = j.GetBody0Rel().GetTargets(), j.GetBody1Rel().GetTargets()
+            if bool(b0) == bool(b1):
+                continue  # body to body (or nothing)
+            body = stage.GetPrimAtPath((b0 or b1)[0])
+            if not body or not body.HasAPI(UsdPhysics.RigidBodyAPI) or body.IsInstanceProxy():
+                continue
+            if body.GetAttribute("physics:kinematicEnabled").Get() or body.GetAttribute("physics:rigidBodyEnabled").Get() is False:
+                continue
+            if joint.HasAPI(UsdPhysics.ArticulationRootAPI) or in_articulation(body.GetPath()):
+                skipped_arti += 1
+                continue
+            UsdPhysics.RigidBodyAPI(body).CreateKinematicEnabledAttr(True)
+            j.CreateJointEnabledAttr(False)
+            anchored += 1
+
+    selfcol = damped = 0
+    if articulation_self_collisions is not None:
+        for p in prims:
+            if not p.HasAPI(UsdPhysics.ArticulationRootAPI):
+                continue
+            attr = p.GetAttribute("physxArticulation:enabledSelfCollisions")
+            if attr and attr.HasAuthoredValue():
+                continue
+            p.AddAppliedSchema("PhysxArticulationAPI")
+            p.CreateAttribute("physxArticulation:enabledSelfCollisions", Sdf.ValueTypeNames.Bool).Set(
+                bool(articulation_self_collisions))
+            selfcol += 1
+
+    if angular_damping is not None:
+        from pxr import UsdGeom
+
+        bboxes = UsdGeom.BBoxCache(0, ["default", "render", "proxy", "guide"])
+        for p in prims:
+            if (not p.HasAPI(UsdPhysics.RigidBodyAPI) or p.GetAttribute("physics:kinematicEnabled").Get()
+                    or in_articulation(p.GetPath())):
+                continue
+            attr = p.GetAttribute("physxRigidBody:angularDamping")
+            if attr and attr.HasAuthoredValue() and (attr.Get() or 0.0) >= angular_damping:
+                continue
+            size = bboxes.ComputeWorldBound(p).ComputeAlignedRange().GetSize()
+            if max(size) > damping_max_size:  # furniture parts, doors: not rolling props
+                continue
+            p.AddAppliedSchema("PhysxRigidBodyAPI")
+            p.CreateAttribute("physxRigidBody:angularDamping", Sdf.ValueTypeNames.Float).Set(float(angular_damping))
+            damped += 1
+
+    hulled = 0
+    if convex_sdf_props:
+        hulled = _convex_sdf_props(scene, arti_bodies, hug=float(hull_hug), facet_points=int(hull_facet_points),
+                                   merged=welded[2], flat_base=bool(hull_flat_base), choices=prop_colliders)
+
+    reframed = 0
+    if fix_joint_frames:
+        reframed = _fix_joint_frames(stage, prims, arti_bodies)
+
+    raised = 0
+    if max_joint_mass_ratio:
+
+        def body_of(path):
+            q = stage.GetPrimAtPath(path)
+            while q and q.IsValid() and not q.IsPseudoRoot():
+                if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                    return q
+                q = q.GetParent()
+            return None
+
+        def mass_of(b):
+            a = b.GetAttribute("physics:mass")
+            return float(a.Get()) if a and a.HasAuthoredValue() and a.Get() and a.Get() > 0 else None
+
+        for joint in prims:
+            if not joint.IsA(UsdPhysics.Joint) or joint.GetAttribute("physics:jointEnabled").Get() is False:
+                continue
+            j = UsdPhysics.Joint(joint)
+            b0, b1 = j.GetBody0Rel().GetTargets(), j.GetBody1Rel().GetTargets()
+            if not b0 or not b1:
+                continue
+            bodies = [body_of(b0[0]), body_of(b1[0])]
+            if None in bodies or bodies[0] == bodies[1] or any(b.IsInstanceProxy() for b in bodies):
+                continue
+            if any(b.GetAttribute("physics:kinematicEnabled").Get() or in_articulation(b.GetPath()) for b in bodies):
+                continue
+            masses = [mass_of(b) for b in bodies]
+            if None in masses:
+                continue
+            light, heavy = (0, 1) if masses[0] < masses[1] else (1, 0)
+            target = masses[heavy] / float(max_joint_mass_ratio)
+            if masses[light] >= target:
+                continue
+            b = bodies[light]
+            b.GetAttribute("physics:mass").Set(target)
+            inertia = b.GetAttribute("physics:diagonalInertia")
+            if inertia and inertia.HasAuthoredValue() and inertia.Get() is not None:
+                inertia.Set(inertia.Get() * (target / masses[light]))
+            raised += 1
+
+    wrapped = 0
+    if shrink_wrap_decomposition or decomposition_voxels:
+        for p in prims:
+            if not p.HasAPI(UsdPhysics.CollisionAPI) or p.GetAttribute("physics:approximation").Get() != "convexDecomposition":
+                continue
+            p.AddAppliedSchema("PhysxConvexDecompositionCollisionAPI")
+            done = False
+            if shrink_wrap_decomposition:
+                attr = p.GetAttribute("physxConvexDecompositionCollision:shrinkWrap")
+                if not (attr and attr.HasAuthoredValue()):
+                    p.CreateAttribute("physxConvexDecompositionCollision:shrinkWrap", Sdf.ValueTypeNames.Bool).Set(True)
+                    done = True
+            if decomposition_voxels:
+                attr = p.GetAttribute("physxConvexDecompositionCollision:voxelResolution")
+                if not (attr and attr.HasAuthoredValue()):
+                    p.CreateAttribute("physxConvexDecompositionCollision:voxelResolution", Sdf.ValueTypeNames.Int).Set(
+                        int(decomposition_voxels))
+                    done = True
+            wrapped += done
+
+    massfix = (0, 0)
+    if fix_mass_properties:
+        massfix = _fix_mass_properties(stage, prims, arti_bodies)
+
+    boxed = 0
+    if box_static_hulls:
+        boxed = _box_static_hulls(stage, prims, min_size=float(box_min_size))
+
+    if max_depenetration_velocity and max_depenetration_velocity > 0:
+        for p in prims:
+            if not p.HasAPI(UsdPhysics.RigidBodyAPI) or p.GetAttribute("physics:kinematicEnabled").Get():
+                continue
+            attr = p.GetAttribute("physxRigidBody:maxDepenetrationVelocity")
+            if attr and attr.HasAuthoredValue() and attr.Get() is not None and attr.Get() <= max_depenetration_velocity:
+                continue
+            p.AddAppliedSchema("PhysxRigidBodyAPI")
+            p.CreateAttribute("physxRigidBody:maxDepenetrationVelocity", Sdf.ValueTypeNames.Float).Set(
+                float(max_depenetration_velocity))
+            depen += 1
+    print(f"[usd_scene] physics: {anchored} world-fixed bodies made kinematic ({skipped_arti} in articulations left), "
+          f"max depenetration velocity {max_depenetration_velocity:g} m/s set on {depen} bodies, "
+          f"self collisions {articulation_self_collisions} on {selfcol} articulations"
+          + (f", angular damping {angular_damping:g} on {damped} bodies" if angular_damping is not None else "")
+          + (f", {raised} light jointed bodies raised to 1/{max_joint_mass_ratio:g} of their partner's mass"
+             if max_joint_mass_ratio else "")
+          + (f", {boxed} static box meshes collide as boxes" if box_static_hulls else "")
+          + (f", {wrapped} convex decompositions shrink-wrapped" if wrapped else "")
+          + (f", centre of mass fixed on {massfix[0]} / inertia on {massfix[1]} props" if fix_mass_properties else "")
+          + (f", {reframed} joint frames fixed" if fix_joint_frames else "")
+          + (f", {hulled} SDF props collide with their convex hull" if convex_sdf_props else "")
+          + (f", {welded[0]} props of {welded[1]} bodies welded by fixed joints made one rigid body each"
+             if merge_welded else ""))
+
+
+def _hull_hugs(mesh, samples: int = 20000) -> tuple:
+    """(largest distance of a convex hull face centre to the mesh surface / smallest mesh size, largest size)."""
+    import numpy as np
+    from scipy.spatial import ConvexHull, cKDTree
+
+    P = np.asarray(mesh.GetPointsAttr().Get(), dtype=np.float64)
+    fvc = np.asarray(mesh.GetFaceVertexCountsAttr().Get())
+    fvi = np.asarray(mesh.GetFaceVertexIndicesAttr().Get())
+    if len(P) < 4 or not len(fvc):
+        return float("inf"), 0.0
+    starts = np.concatenate([[0], np.cumsum(fvc)[:-1]])
+    tris = np.array([(fvi[s], fvi[s + i], fvi[s + i + 1]) for s, c in zip(starts, fvc) for i in range(1, c - 1)])
+    T = P[tris]
+    area = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1) / 2
+    size = P.max(0) - P.min(0)
+    if area.sum() <= 0 or size.min() <= 0:
+        return float("inf"), float(size.max())
+    rng = np.random.default_rng(0)
+    idx = rng.choice(len(T), size=samples, p=area / area.sum())
+    u, v = rng.random(samples), rng.random(samples)
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    S = T[idx, 0] + u[:, None] * (T[idx, 1] - T[idx, 0]) + v[:, None] * (T[idx, 2] - T[idx, 0])
+    try:
+        hull = ConvexHull(P)
+    except Exception:  # noqa: BLE001 - flat / degenerate mesh
+        return float("inf"), float(size.max())
+    d = cKDTree(np.vstack([S, P])).query(P[hull.simplices].mean(1))[0]
+    return float(d.max() / size.min()), float(size.max())
+
+
+GPU_HULL_POINTS = 60  # PhysX GPU convex hulls have at most 64 vertices
+_HULL_CACHE = {}  # (sha1 of the mesh points, facet points) -> _gpu_hull_points result
+
+
+def _hull_base(V, frame, tol: float = 0.01, min_area: float = 0.3):
+    """The flat base a prop stands on in its authored pose: (outline points [K, 3] in the mesh frame, all in the
+    lowest horizontal plane; True if the hull does not have it yet; the plane's outward normal), or None.
+
+    ``V`` [N, 3]: vertices of the convex hull (mesh frame); ``frame`` [3, 3]: mesh frame -> world with z up (row
+    vectors: world = local @ frame). The vertices within ``tol`` of the prop's height above its lowest point are
+    moved straight down into the lowest plane; their outline is the base if it covers at least ``min_area`` of the
+    prop's footprint (a bottle, a box, a bag standing up - not a ball, not a bottle lying on its side).
+
+    Scanned products (photogrammetry) have a bottom that is uneven by a millimetre or two: their hull stands on a
+    ridge between facets tilted by a few degrees and rocks from one to the other without coming to rest (PGS pushes
+    each landing facet out again): the supermarket's syrup bottles and cracker boxes swung by 5 - 7 deg and knocked
+    against their neighbours (2026-11-27)."""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+
+    frame = np.asarray(frame, dtype=np.float64)
+    W = V @ frame
+    h = W[:, 2]
+    low, height = float(h.min()), float(h.max() - h.min())
+    if height <= 1e-6:
+        return None
+    on = h <= low + max(5e-4, tol * height)
+    if on.sum() < 3:
+        return None
+    try:
+        foot = ConvexHull(W[:, :2]).volume
+        poly = ConvexHull(W[on][:, :2])
+    except Exception:  # noqa: BLE001 - the low points are on a line
+        return None
+    if poly.volume < min_area * foot:
+        return None
+    ring = W[on][poly.vertices]
+    ring[:, 2] = low
+    flat = h <= low + 2e-5  # what stands on the plane already
+    try:
+        has = ConvexHull(W[flat][:, :2]).volume if flat.sum() >= 3 else 0.0
+    except Exception:  # noqa: BLE001
+        has = 0.0
+    inv = np.linalg.inv(frame)
+    down = inv.T @ np.array([0.0, 0.0, -1.0])  # the plane's outward normal in the mesh frame
+    return ring @ inv, has < 0.9 * poly.volume, down / np.linalg.norm(down)
+
+
+def _gpu_hull_points(P, max_points: int = GPU_HULL_POINTS, facet_area: float = 0.015, facet_points: int = 12,
+                     frame=None):
+    """At most ``max_points`` points whose convex hull stands like the convex hull of the mesh points ``P`` [N, 3]:
+    (points [M, 3], triangles [T, 3], largest distance of a full-hull vertex outside the reduced hull [m]), or None
+    when the full hull has no more vertices than that (PhysX keeps it as it is) or is degenerate.
+    ``frame`` (mesh frame -> world, z up; None: unknown): the hull gets the flat base of _hull_base(), also when it
+    has few vertices.
+
+    PhysX reduces a hull with more than 64 vertices on its own, and the flat faces go first: the rim of a can
+    (40 .. 120 vertices in the bottom plane) is cut down to a few planes that do not form a base, and the can tips
+    over from the first step (the supermarket's cans and drink bottles all fell off their shelves, 2026-11-27).
+    Here the flat faces are kept: every face of the full hull with at least ``facet_area`` of its surface (bottom,
+    top, the sides of a box) keeps the outline of its polygon (up to 12 points, moved exactly into the face's
+    plane); the remaining points are added one at a time, each the vertex of the full hull that is farthest outside
+    the reduced one."""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+
+    P = np.asarray(P, dtype=np.float64)
+    try:
+        hull = ConvexHull(P)
+    except Exception:  # noqa: BLE001 - flat / degenerate
+        return None
+    V = P[hull.vertices]
+    base = _hull_base(V, frame) if frame is not None else None
+    if base is not None and not base[1]:
+        base = None  # the hull stands on a flat base already: nothing to add
+    if len(V) <= max_points and base is None:
+        return None
+    if base is not None:  # the hull of the mesh with its base: what the reduced hull is measured against
+        try:
+            P = np.vstack([V, base[0]])
+            hull = ConvexHull(P)
+            V = P[hull.vertices]
+        except Exception:  # noqa: BLE001
+            base = None
+    size = float((V.max(0) - V.min(0)).max())
+    tol = max(2e-4, 2e-3 * size)
+    tri = P[hull.simplices]
+    normals = hull.equations[:, :3]
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    total = float(area.sum())
+    facets, used = [], np.zeros(len(tri), dtype=bool)
+    for k in np.argsort(-area)[:400]:
+        if used[k]:
+            continue
+        same = normals @ normals[k] > 0.9962  # within 5 deg: the same face
+        used |= same
+        # the face's direction: the mean of its triangles (a slightly domed bottom stands on its rim, which no
+        # single triangle of the dome is parallel to)
+        n = (normals[same] * area[same, None]).sum(0)
+        n /= np.linalg.norm(n)
+        if base is not None and float(n @ base[2]) > 0.9962:
+            continue  # the base itself: its outline is taken below
+        h = V @ n
+        top = float(h.max())
+        on = V[h >= top - tol]
+        if len(on) < 3:
+            continue
+        a = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+        a /= np.linalg.norm(a)
+        uv = np.stack([on @ a, on @ np.cross(n, a)], 1)
+        try:
+            poly = ConvexHull(uv)
+        except Exception:  # noqa: BLE001 - the points of this face are on a line
+            continue
+        if poly.volume < facet_area * total:  # (2D: volume is the area)
+            continue
+        # a face, not a strip of a curved side (one row of quads of a cylinder is "flat" too)
+        w = np.linalg.svd(uv[poly.vertices] - uv[poly.vertices].mean(0), compute_uv=False)
+        if len(w) < 2 or 2.0 * w[1] / np.sqrt(len(poly.vertices)) < 0.1 * float((V.max(0) - V.min(0)).min()):
+            continue
+        ring = on[poly.vertices]  # counter-clockwise outline
+        facets.append((poly.volume, ring + np.outer(top - ring @ n, n)))
+    facets.sort(key=lambda f: -f[0])
+    facets = facets[:8]
+    chosen = []
+    if base is not None:  # the base first, with more points than the other faces: it is what the prop stands on
+        ring = base[0]
+        k = max(3, min(16, max_points // 4))
+        chosen.extend(ring if len(ring) <= k else ring[np.round(np.linspace(0, len(ring), k, endpoint=False)).astype(int)])
+    per = max(3, min(int(facet_points), (max_points * 2 // 3 - len(chosen)) // max(1, len(facets))))
+    for _, ring in facets:
+        take = ring if len(ring) <= per else ring[np.round(np.linspace(0, len(ring), per, endpoint=False)).astype(int)]
+        chosen.extend(take)
+    chosen = chosen[:max_points]
+    for axis in range(3):  # a start that spans the body
+        for sign in (1.0, -1.0):
+            chosen.append(V[int(np.argmax(sign * V[:, axis]))])
+    C = np.unique(np.round(np.asarray(chosen), 9), axis=0)[:max_points]
+    # the rest: again and again the vertex of the full hull that sticks out of the reduced hull the most
+    small = None
+    while True:
+        try:
+            small = ConvexHull(C)
+        except Exception:  # noqa: BLE001
+            return None
+        d = np.max(V @ small.equations[:, :3].T + small.equations[:, 3], axis=1)
+        k = int(np.argmax(d))
+        if len(C) >= max_points or d[k] <= 1e-6:
+            break
+        C = np.vstack([C, V[k]])
+    C = C[np.unique(small.simplices)] if len(np.unique(small.simplices)) < len(C) else C
+    small = ConvexHull(C)
+    out = float(np.max(V @ small.equations[:, :3].T + small.equations[:, 3]))
+    faces = small.simplices.copy()
+    # outward winding
+    c0 = C.mean(0)
+    for f in faces:
+        if np.dot(np.cross(C[f[1]] - C[f[0]], C[f[2]] - C[f[0]]), C[f[0]] - c0) < 0:
+            f[1], f[2] = f[2], f[1]
+    return C, faces, max(out, 0.0)
+
+
+def _author_hull_collider(stage, collider, points, faces):
+    """An invisible mesh next to ``collider`` (same frame) that collides as the convex hull of ``points``; the
+    collision of ``collider`` itself is switched off. Returns the new prim."""
+    from pxr import UsdGeom, UsdPhysics, UsdShade, Vt
+
+    path = collider.GetPath().GetParentPath().AppendChild(collider.GetName() + "_hull")
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points.astype("float32")))
+    mesh.CreateFaceVertexCountsAttr([3] * len(faces))
+    mesh.CreateFaceVertexIndicesAttr([int(i) for f in faces for i in f])
+    mesh.CreateSubdivisionSchemeAttr("none")
+    mesh.MakeInvisible()
+    mesh.AddTransformOp().Set(UsdGeom.Xformable(collider).GetLocalTransformation())
+    UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+    UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
+    material = _physics_material([collider])
+    if material is not None:
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material, UsdShade.Tokens.weakerThanDescendants, "physics")
+    UsdPhysics.CollisionAPI(collider).CreateCollisionEnabledAttr(False)
+    return mesh.GetPrim()
+
+
+def _convex_sdf_props(scene, arti_bodies, max_size: float = 0.4, hug: float = 0.25, facet_points: int = 12,
+                      merged=(), flat_base: bool = True, hug_merged: float = 0.4, choices=None) -> int:
+    """See stabilize_scene_physics(convex_sdf_props). Instanceable props are made editable (instanceable off).
+    Returns the number of colliders changed. A hull with more vertices than PhysX keeps on the GPU gets its own
+    collider mesh with the flat faces preserved (_gpu_hull_points); so do props authored with a convexHull.
+    ``merged``: paths of the bodies _merge_welded_bodies made of several parts - their largest SDF collider decides
+    for all of them (a bottle's hull hugs it, its cap is hollow and would alone keep its SDF), with the wider limit
+    ``hug_merged``: a squeeze bottle with a waist (0.25 - 0.3) or a jar that is open under its lid (0.36) is closed
+    by its parts, while a crate (0.57) is not. ``flat_base``: see _hull_base().
+    ``choices`` {glob of body paths relative to the scene: "hull" | "sdf"}: the collider these props get whatever the
+    rules above say (SPEC physics_fixes "prop_colliders": what the scene check of tools/create_usd_task.py measured
+    to be the one they rest with)."""
+    import hashlib
+
+    import numpy as np
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    import fnmatch
+
+    stage = scene.GetStage()
+    todo, cache, hulls = [], {}, {}
+    choices = dict(choices or {})
+    root_len = len(str(scene.GetPath())) + 1
+    chosen = {}  # body path -> "hull" | "sdf" | None
+
+    def choice_of(body_path):
+        if not choices:
+            return None
+        if body_path not in chosen:
+            rel = str(body_path)[root_len:]
+            chosen[body_path] = next((v for pat, v in choices.items()
+                                      if fnmatch.fnmatchcase(rel, pat) or fnmatch.fnmatchcase(rel, pat.rstrip("/") + "/*")), None)
+        return chosen[body_path]
+
+    to_sdf, forced = [], 0
+    xforms = UsdGeom.XformCache()
+    up_axis = str(UsdGeom.GetStageUpAxis(stage))
+    merged = set(merged)
+    lead = {}  # merged body -> (size, key) of its largest SDF collider
+    if merged:
+        boxes = UsdGeom.BBoxCache(0, ["default", "render", "proxy", "guide"])
+        for c in Usd.PrimRange(scene, Usd.TraverseInstanceProxies()):
+            if (not c.IsA(UsdGeom.Mesh) or not c.HasAPI(UsdPhysics.CollisionAPI)
+                    or c.GetAttribute("physics:approximation").Get() != "sdf"
+                    or c.GetAttribute("physics:collisionEnabled").Get() is False):
+                continue
+            b = c
+            while b and b.IsValid() and not b.IsPseudoRoot() and not b.HasAPI(UsdPhysics.RigidBodyAPI):
+                b = b.GetParent()
+            if b and b.IsValid() and b.GetPath() in merged:
+                size = max(boxes.ComputeWorldBound(c).ComputeAlignedRange().GetSize())
+                if size > lead.get(b.GetPath(), (-1.0, None))[0]:
+                    lead[b.GetPath()] = (size, c)
+        for bp, (size, c) in list(lead.items()):
+            key = str(c.GetPrimInPrototype().GetPath()) if c.IsInstanceProxy() else str(c.GetPath())
+            if key not in cache:
+                cache[key] = _hull_hugs(UsdGeom.Mesh(c))
+            lead[bp] = cache[key][0] < hug_merged and cache[key][1] < max_size
+    for c in Usd.PrimRange(scene, Usd.TraverseInstanceProxies()):
+        approx = c.GetAttribute("physics:approximation").Get() if c.IsA(UsdGeom.Mesh) else None
+        if (not c.HasAPI(UsdPhysics.CollisionAPI) or approx not in ("sdf", "convexHull")
+                or c.GetAttribute("physics:collisionEnabled").Get() is False):
+            continue
+        b = c
+        while b and b.IsValid() and not b.IsPseudoRoot() and not b.HasAPI(UsdPhysics.RigidBodyAPI):
+            b = b.GetParent()
+        if (not b or not b.IsValid() or b.IsPseudoRoot() or b.GetAttribute("physics:kinematicEnabled").Get()
+                or b.GetAttribute("physics:rigidBodyEnabled").Get() is False or b.GetPath() in arti_bodies):
+            continue
+        key = str(c.GetPrimInPrototype().GetPath()) if c.IsInstanceProxy() else str(c.GetPath())
+        want = choice_of(b.GetPath())
+        if want == "sdf":  # measured: this prop rests with the SDF of its mesh
+            if approx != "sdf":
+                to_sdf.append(c.GetPath())
+            forced += 1
+            continue
+        if approx == "sdf" and want == "hull":
+            forced += 1  # measured: this prop rests with its hull
+        elif approx == "sdf":
+            # props of several bodies (a bottle and its cap) keep their SDF: a hull of the bottle fills the cap
+            if b.GetPath() in merged:  # (one body now: its parts were merged)
+                if not lead.get(b.GetPath()):
+                    continue
+            elif any(o != b and o.HasAPI(UsdPhysics.RigidBodyAPI) for o in b.GetParent().GetAllChildren()):
+                continue
+            else:
+                if key not in cache:
+                    cache[key] = _hull_hugs(UsdGeom.Mesh(c))
+                ratio, size = cache[key]
+                if not (ratio < hug and size < max_size):
+                    continue
+        if key not in hulls:
+            pts = UsdGeom.Mesh(c).GetPointsAttr().Get()
+            if facet_points > 0 and pts and len(pts) >= 4:
+                P = np.asarray(pts, dtype=np.float64)
+                frame = None
+                if flat_base:  # mesh frame -> world with z up: the base the prop stands on as authored
+                    frame = np.array(xforms.GetLocalToWorldTransform(c), dtype=np.float64)[:3, :3]
+                    if up_axis == "Y":
+                        frame = frame[:, [2, 0, 1]]
+                    frame = np.round(frame / max(np.abs(frame).max(), 1e-12), 4)
+                h = (hashlib.sha1(np.ascontiguousarray(P).tobytes()).hexdigest(), int(facet_points),
+                     None if frame is None else frame.tobytes())
+                if h not in _HULL_CACHE:  # the same product many times (un-instanced copies): one hull
+                    _HULL_CACHE[h] = _gpu_hull_points(P, facet_points=facet_points, frame=frame)
+                hulls[key] = _HULL_CACHE[h]
+            else:
+                hulls[key] = None  # (facet_points 0: PhysX reduces the hulls)
+        if approx == "sdf" or hulls[key] is not None:
+            todo.append((c.GetPath(), key))
+    n = made = 0
+    worst = 0.0
+    for path, key in todo:
+        c = _editable(stage, path)  # make the instance editable
+        if c is None:
+            continue
+        c.GetAttribute("physics:approximation").Set("convexHull")
+        n += 1
+        if hulls.get(key) is not None:
+            points, faces, out = hulls[key]
+            _author_hull_collider(stage, c, points, faces)
+            made += 1
+            worst = max(worst, out)
+    for path in to_sdf:
+        c = _editable(stage, path)
+        if c is not None:
+            c.GetAttribute("physics:approximation").Set("sdf")
+            c.AddAppliedSchema("PhysxSDFMeshCollisionAPI")
+    if forced:
+        print(f"[usd_scene] convex props: {forced} colliders as measured by the scene check (prop_colliders: "
+              f"{len(to_sdf)} hulls made SDF)")
+    if made:
+        print(f"[usd_scene] convex props: {made} of {n} hulls had more than {GPU_HULL_POINTS} vertices and collide with a "
+              f"{GPU_HULL_POINTS}-point hull that keeps their flat faces (largest part cut off: {1000 * worst:.1f} mm)")
+    return n
+
+
+def _editable(stage, path):
+    """The prim at ``path`` with the instancing above it switched off, outermost instance first (nested instances:
+    an inner one only becomes a real prim once the outer one is not instanced any more). None if it cannot be made
+    editable."""
+    for _ in range(16):
+        c = stage.GetPrimAtPath(path)
+        if not c or not c.IsValid():
+            return None
+        if not c.IsInstanceProxy() and not c.IsInstance():
+            return c
+        q, top = c, None
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.IsInstance():
+                top = q
+            q = q.GetParent()
+        if top is None or top.IsInstanceProxy():
+            return None
+        top.SetInstanceable(False)
+    return None
+
+
+def _merge_welded_bodies(scene, prims, arti_bodies, max_parts: int = 12) -> tuple:
+    """See stabilize_scene_physics(merge_welded). Returns (props merged, bodies they were made of, paths of the
+    merged rigid bodies).
+
+    A group of free dynamic bodies held together by enabled FixedJoints only (bottle + cap, jar + lid, the two halves
+    of a box) becomes one rigid body on the Xform above them (".../milk_00"): that prim gets the
+    RigidBodyAPI with the summed mass, the parts lose theirs (their colliders and meshes now belong to the prim
+    above), the joints are switched off. Left as authored: groups with any other joint (a door, a handle), groups
+    jointed to the world / a kinematic body / an articulation, and groups whose common prim holds anything else that
+    collides."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    stage = scene.GetStage()
+
+    def body_of(path):
+        q = stage.GetPrimAtPath(path)
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return q
+            q = q.GetParent()
+        return None
+
+    def free(b):
+        return (b is not None and not b.GetAttribute("physics:kinematicEnabled").Get()
+                and b.GetAttribute("physics:rigidBodyEnabled").Get() is not False and b.GetPath() not in arti_bodies)
+
+    parent = {}
+
+    def find(k):
+        while parent.setdefault(k, k) != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    blocked = set()  # bodies with a joint that is not a weld between two free bodies: their group is left alone
+    welds = {}  # joint path -> (body path, body path)
+    idle = []  # welds between two kinematic bodies
+    for joint in prims:
+        if not joint.IsA(UsdPhysics.Joint) or joint.GetAttribute("physics:jointEnabled").Get() is False:
+            continue
+        j = UsdPhysics.Joint(joint)
+        ends = [body_of(t[0]) if t else None for t in (j.GetBody0Rel().GetTargets(), j.GetBody1Rel().GetTargets())]
+        if not joint.IsA(UsdPhysics.FixedJoint) or not all(free(b) for b in ends):
+            blocked.update(b.GetPath() for b in ends if b is not None)
+            # a weld between two bodies that do not move (display copies of a product made kinematic) holds nothing
+            # and PhysX reports each as an error ("cannot create a joint between static bodies")
+            if (joint.IsA(UsdPhysics.FixedJoint) and all(b is not None and b.GetAttribute("physics:kinematicEnabled").Get()
+                                                         for b in ends)):
+                idle.append(joint.GetPath())
+            continue
+        if ends[0].GetPath() != ends[1].GetPath():
+            parent[find(ends[0].GetPath())] = find(ends[1].GetPath())
+            welds[joint.GetPath()] = (ends[0].GetPath(), ends[1].GetPath())
+    groups = {}
+    for k in list(parent):
+        groups.setdefault(find(k), []).append(k)
+
+    def mass(b):
+        a = b.GetAttribute("physics:mass")
+        return float(a.Get()) if a and a.HasAuthoredValue() and a.Get() and a.Get() > 0 else 0.0
+
+    merged = bodies_in = skipped = 0
+    out = set()
+    for members in groups.values():
+        if len(members) < 2 or len(members) > max_parts or any(m in blocked for m in members):
+            continue
+        members = sorted(members)
+        top = members[0]
+        for m in members[1:]:
+            top = top.GetCommonPrefix(m)
+        # a rigid body has a transform: a Scope above the parts (".../Geometry") is passed over for the prop's Xform
+        while top != scene.GetPath() and top.HasPrefix(scene.GetPath()) and not stage.GetPrimAtPath(top).IsA(UsdGeom.Xformable):
+            top = top.GetParentPath()
+        if top == scene.GetPath() or not top.HasPrefix(scene.GetPath()):
+            continue  # nothing above the parts that is theirs alone
+        holder = stage.GetPrimAtPath(top)
+        q, nested = holder.GetParent(), False
+        while q and q.IsValid() and not q.IsPseudoRoot():  # a body above: bodies in bodies, not a plain prop
+            nested = nested or q.HasAPI(UsdPhysics.RigidBodyAPI)
+            q = q.GetParent()
+        inside = set(members)
+        alone = True
+        for q in Usd.PrimRange(holder, Usd.TraverseInstanceProxies()):
+            if q.HasAPI(UsdPhysics.RigidBodyAPI) and q.GetPath() not in inside:
+                alone = False  # another body under the common prim
+            elif q.HasAPI(UsdPhysics.CollisionAPI) and not any(q.GetPath().HasPrefix(m) for m in members):
+                alone = False  # a static collider under it would become part of the prop
+        if nested or not alone:
+            continue
+        joints = [jp for jp, (e0, e1) in welds.items() if e0 in inside and e1 in inside]
+        if any(_editable(stage, p) is None for p in [top] + members + joints):
+            skipped += 1
+            continue
+        holder = stage.GetPrimAtPath(top)
+        parts = [stage.GetPrimAtPath(m) for m in members]
+        masses = [mass(p) for p in parts]
+        lead = parts[max(range(len(parts)), key=lambda k: masses[k])]
+        if top not in inside:
+            UsdPhysics.RigidBodyAPI.Apply(holder)
+            for api in lead.GetAppliedSchemas():
+                if api.startswith("Physx") and "RigidBody" in api:
+                    holder.AddAppliedSchema(api)
+            for at in lead.GetAttributes():  # the body settings of the main part (CCD, sleep threshold, damping ...)
+                n = at.GetName()
+                if (n.startswith("physxRigidBody:") or n in ("physics:startsAsleep", "physics:rigidBodyEnabled")) and at.HasAuthoredValue():
+                    holder.CreateAttribute(n, at.GetTypeName()).Set(at.Get())
+        if all(m > 0 for m in masses):  # centre of mass and inertia: PhysX computes them from all the colliders
+            api = UsdPhysics.MassAPI.Apply(holder)
+            api.CreateMassAttr(float(sum(masses)))
+            for name in ("physics:centerOfMass", "physics:diagonalInertia", "physics:principalAxes", "physics:density"):
+                at = holder.GetAttribute(name)
+                if at and at.HasAuthoredValue() and top in inside:
+                    at.Block()
+        for p in parts:
+            if p.GetPath() == top:
+                continue
+            p.RemoveAPI(UsdPhysics.RigidBodyAPI)
+            p.RemoveAPI(UsdPhysics.MassAPI)
+            for api in list(p.GetAppliedSchemas()):
+                if api.startswith("Physx") and "RigidBody" in api:
+                    p.RemoveAppliedSchema(api)
+        for jp in joints:  # (a disabled joint is still parsed: "cannot create a joint between a body and itself")
+            stage.GetPrimAtPath(jp).SetActive(False)
+        merged += 1
+        bodies_in += len(members)
+        out.add(top)
+    for jp in idle:
+        q = _editable(stage, jp)
+        if q is not None:
+            q.SetActive(False)
+    if skipped:
+        print(f"[usd_scene] welded props: {skipped} left as authored (instanced prims that cannot be edited)")
+    return merged, bodies_in, out
+
+
+def _fix_joint_frames(stage, prims, arti_bodies, tol: float = 1e-4) -> int:
+    """See stabilize_scene_physics(fix_joint_frames). Returns the number of joints changed."""
+    import math
+
+    from pxr import Gf, UsdGeom, UsdPhysics
+
+    def body_of(prim):
+        q = prim
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return q
+            q = q.GetParent()
+        return None
+
+    def joint_frame(prim, pos, rot):
+        """World position / rotation of a joint frame given in the frame of ``prim`` (scaled position)."""
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        r = Gf.Transform(m).GetRotation()
+        q = Gf.Quatd(float(rot.GetReal()), Gf.Vec3d(*rot.GetImaginary())) if rot is not None else Gf.Quatd(1.0)
+        return m.Transform(Gf.Vec3d(*(pos if pos is not None else (0, 0, 0)))), Gf.Rotation(q) * r
+
+    def local_frame(prim, wpos, wrot):
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        lp = m.GetInverse().Transform(wpos)
+        lr = (wrot * Gf.Transform(m).GetRotation().GetInverse()).GetQuat()
+        return Gf.Vec3f(*lp), Gf.Quatf(float(lr.GetReal()), Gf.Vec3f(*lr.GetImaginary()))
+
+    n = 0
+    for p in prims:
+        if not p.IsA(UsdPhysics.Joint) or p.GetAttribute("physics:jointEnabled").Get() is False:
+            continue
+        j = UsdPhysics.Joint(p)
+        t0, t1 = j.GetBody0Rel().GetTargets(), j.GetBody1Rel().GetTargets()
+        if not t0 or not t1:
+            continue
+        p0, p1 = stage.GetPrimAtPath(t0[0]), stage.GetPrimAtPath(t1[0])
+        b0, b1 = body_of(p0), body_of(p1)
+        if b0 is None or b1 is None or b0 == b1 or b0.IsInstanceProxy() or b1.IsInstanceProxy():
+            continue
+        if b0.GetPath() in arti_bodies or b1.GetPath() in arti_bodies:
+            continue
+        w0 = joint_frame(p0, j.GetLocalPos0Attr().Get(), j.GetLocalRot0Attr().Get())
+        w1 = joint_frame(p1, j.GetLocalPos1Attr().Get(), j.GetLocalRot1Attr().Get())
+        apart = (w0[0] - w1[0]).GetLength()
+        angle = abs((w0[1] * w1[1].GetInverse()).GetAngle())
+        angle = min(angle, 360.0 - angle)
+        if p0 == b0 and p1 == b1 and apart <= tol and angle <= 0.05:
+            continue
+        lp0, lr0 = local_frame(b0, *w0)
+        lp1, lr1 = local_frame(b1, *w0)  # body1's frame onto body0's
+        j.GetBody0Rel().SetTargets([b0.GetPath()])
+        j.GetBody1Rel().SetTargets([b1.GetPath()])
+        j.CreateLocalPos0Attr().Set(lp0)
+        j.CreateLocalRot0Attr().Set(lr0)
+        j.CreateLocalPos1Attr().Set(lp1)
+        j.CreateLocalRot1Attr().Set(lr1)
+        n += 1
+    return n
+
+
+def _fix_mass_properties(stage, prims, arti_bodies, com_tol: float = 0.2, inertia_ratio: float = 10.0):
+    """See stabilize_scene_physics(fix_mass_properties). Returns (centres of mass fixed, inertias fixed)."""
+    import numpy as np
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    def finite(v):
+        return v is not None and all(np.isfinite(float(x)) for x in v)
+
+    # bodies on a joint keep their inertia (a larger one keeps the joint stiffer, cf. max_joint_mass_ratio)
+    jointed = set()
+    for j in prims:
+        if j.IsA(UsdPhysics.Joint) and j.GetAttribute("physics:jointEnabled").Get() is not False:
+            for t in UsdPhysics.Joint(j).GetBody0Rel().GetTargets() + UsdPhysics.Joint(j).GetBody1Rel().GetTargets():
+                q = stage.GetPrimAtPath(t)
+                while q and q.IsValid() and not q.IsPseudoRoot() and not q.HasAPI(UsdPhysics.RigidBodyAPI):
+                    q = q.GetParent()
+                if q and q.IsValid():
+                    jointed.add(q.GetPath())
+    n_com = n_inertia = 0
+    for b in prims:
+        if (not b.HasAPI(UsdPhysics.RigidBodyAPI) or b.GetAttribute("physics:kinematicEnabled").Get()
+                or b.GetAttribute("physics:rigidBodyEnabled").Get() is False or b.GetPath() in arti_bodies):
+            continue
+        to_body = UsdGeom.Xformable(b).ComputeLocalToWorldTransform(0).GetInverse()
+        pts, cols = [], []
+        for c in Usd.PrimRange(b, Usd.TraverseInstanceProxies()):
+            if not c.HasAPI(UsdPhysics.CollisionAPI) or c.GetAttribute("physics:collisionEnabled").Get() is False:
+                continue
+            q = c
+            while q != b and not q.HasAPI(UsdPhysics.RigidBodyAPI):
+                q = q.GetParent()
+            if q != b:  # a collider of a body below b
+                continue
+            m = UsdGeom.Xformable(c).ComputeLocalToWorldTransform(0) * to_body
+            if c.IsA(UsdGeom.Mesh) and UsdGeom.Mesh(c).GetPointsAttr().Get():
+                P = np.asarray(UsdGeom.Mesh(c).GetPointsAttr().Get(), dtype=np.float64)
+            else:
+                ext = UsdGeom.Boundable(c).GetExtentAttr().Get() if c.IsA(UsdGeom.Boundable) else None
+                if ext is None and c.IsA(UsdGeom.Boundable):
+                    ext = UsdGeom.Boundable.ComputeExtentFromPlugins(UsdGeom.Boundable(c), 0)
+                if not ext:
+                    continue
+                lo_, hi_ = (np.array(list(e), dtype=np.float64) for e in ext)
+                P = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
+            pts.append(np.c_[P, np.ones(len(P))] @ np.array(m)[:, :3])
+            cols.append((c, m))
+        if not pts:
+            continue
+        P = np.concatenate(pts)
+        lo, hi = P.min(0), P.max(0)
+        centre, size = (lo + hi) / 2, hi - lo
+        if np.min(size) <= 0:
+            continue
+        mass_attr = b.GetAttribute("physics:mass")
+        body_mass = float(mass_attr.Get()) if mass_attr and mass_attr.Get() and mass_attr.Get() > 0 else None
+        # the collider mass properties (one collider with authored values)
+        col_mass = col_com = col_inertia = None
+        if len(cols) == 1 and cols[0][0].HasAPI(UsdPhysics.MassAPI):
+            c, m = cols[0]
+            cm = c.GetAttribute("physics:mass").Get()
+            col_mass = float(cm) if cm and cm > 0 else None
+            v = c.GetAttribute("physics:centerOfMass").Get()
+            if finite(v):
+                col_com = np.array(list(m.Transform(Gf.Vec3d(*v))))
+            v = c.GetAttribute("physics:diagonalInertia").Get()
+            if finite(v) and min(v) > 0:
+                col_inertia = np.array(list(v), dtype=np.float64)
+        mass = body_mass or col_mass
+        if not mass:
+            continue
+        v = b.GetAttribute("physics:centerOfMass").Get()
+        com = np.array(list(v), dtype=np.float64) if finite(v) else col_com
+        if com is not None and np.any(np.abs(com - centre) > com_tol * size):
+            UsdPhysics.MassAPI.Apply(b).CreateCenterOfMassAttr().Set(Gf.Vec3f(*centre))
+            n_com += 1
+        v = b.GetAttribute("physics:diagonalInertia").Get()
+        inertia = np.array(list(v), dtype=np.float64) if finite(v) and min(v) > 0 else (
+            col_inertia * (mass / col_mass) if col_inertia is not None and col_mass else None)
+        a2 = size ** 2
+        estimate = mass / 16.0 * np.array([a2[1] + a2[2], a2[0] + a2[2], a2[0] + a2[1]])  # between box (/12) and ellipsoid (/20)
+        if b.GetPath() not in jointed and inertia is not None and (np.any(inertia > inertia_ratio * estimate) or np.any(inertia < estimate / inertia_ratio)):
+            api = UsdPhysics.MassAPI.Apply(b)
+            api.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(*estimate))
+            api.CreatePrincipalAxesAttr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+            if body_mass is None:
+                api.CreateMassAttr().Set(float(mass))
+            n_inertia += 1
+    return n_com, n_inertia
+
+
+def _box_static_hulls(stage, prims, min_size: float = 0.0) -> int:
+    """Static mesh colliders that are boxes (8 distinct corner points, longest world edge >= ``min_size`` m: floor /
+    wall / ceiling slabs, shelf boards, table tops) approximated by "boundingCube" (an exact PhysX box) instead of
+    convexHull / none. Returns the number changed.
+
+    With GPU dynamics, contacts against a thin convex hull are poor. Large slabs (the supermarket's 8.4 m x 6.9 m x
+    5 cm floor) lose them altogether: the shopping baskets and the beverage fridges fell through the floor from step
+    0. On shelf boards (1.14 m x 0.42 m x 25 mm) a flat-bottomed prop gets a single contact point: wide cans, tape
+    rolls and bread rocked on their rim and wandered 4 - 9 cm in 15 s, while on a box they are at rest (velocity
+    exactly 0) - measured 2026-11-27 with the props' own hulls fixed (_gpu_hull_points). (An earlier test with SDF
+    props under the TGS solver had boards as boxes creep more, hence the former limit of 2 m; with the PGS solver
+    and convex props it is the other way round.)"""
+    import numpy as np
+    from pxr import UsdGeom, UsdPhysics
+
+    def has_body(p):
+        q = p
+        while q and q.IsValid() and not q.IsPseudoRoot():
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                return q.GetAttribute("physics:rigidBodyEnabled").Get() is not False
+            q = q.GetParent()
+        return False
+
+    n = 0
+    for p in prims:
+        if not p.IsA(UsdGeom.Mesh) or not p.HasAPI(UsdPhysics.CollisionAPI) or has_body(p):
+            continue
+        approx = p.GetAttribute("physics:approximation").Get() or "none"
+        if approx not in ("none", "convexHull", "meshSimplification", "convexDecomposition"):
+            continue
+        pts = UsdGeom.Mesh(p).GetPointsAttr().Get()
+        if not pts or len(pts) > 64:
+            continue
+        a = np.unique(np.round(np.asarray(pts, dtype=np.float64), 6), axis=0)
+        if len(a) != 8:
+            continue
+        # an axis-aligned box in the mesh frame (boundingCube is the local AABB): the 8 points are its corners
+        lo, hi = a.min(0), a.max(0)
+        tol = 1e-5 * max(float(np.max(hi - lo)), 1e-9)
+        if not np.all((np.abs(a - lo) <= tol) | (np.abs(a - hi) <= tol)) or np.any(hi - lo <= tol):
+            continue
+        if len({tuple(np.abs(r - lo) <= tol) for r in a}) != 8:
+            continue
+        m = np.array(UsdGeom.Xformable(p).ComputeLocalToWorldTransform(0), dtype=np.float64)
+        w = np.c_[a, np.ones(len(a))] @ m
+        if float(np.max(w[:, :3].max(0) - w[:, :3].min(0))) < min_size:
+            continue
+        p.GetAttribute("physics:approximation").Set("boundingCube") if p.GetAttribute("physics:approximation") \
+            else UsdPhysics.MeshCollisionAPI.Apply(p).CreateApproximationAttr("boundingCube")
+        n += 1
+    return n
+
+
 def build_scene(spec: dict, robot_scene, robot_pose) -> UsdTaskSceneCfg:
     """Scene cfg: the USD scene and the robot + cameras of ``robot_scene``."""
     sc = UsdTaskSceneCfg(num_envs=1, env_spacing=2.5, replicate_physics=True)
-    sc.scene = AssetBaseCfg(
+    if spec.get("scene_usd"):  # None: no scene (e.g. the empty calibration environment, tasks/calib_tasks)
+        sc.scene = AssetBaseCfg(
         prim_path=SCENE_PRIM,
-        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, 0.0), rot=tuple(spec.get("scene_rot") or (0, 0, 0, 1))),
-        spawn=sim_utils.UsdFileCfg(usd_path=os.path.join(PROJECT_ROOT, spec["scene_usd"]),
-                                   scale=tuple(spec["scene_scale"]) if spec.get("scene_scale") else None),
-    )
+            init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(float(v) for v in spec.get("scene_pos") or (0.0, 0.0, 0.0)),
+                                                    rot=tuple(spec.get("scene_rot") or (0, 0, 0, 1))),
+            spawn=sim_utils.UsdFileCfg(usd_path=os.path.join(PROJECT_ROOT, spec["scene_usd"]),
+                                       scale=tuple(spec["scene_scale"]) if spec.get("scene_scale") else None),
+        )
+        fixes = spec.get("physics_fixes", {})
+        if fixes is not False or any(spec.get(k) for k in ("prop_offsets", "box_colliders", "tray_colliders")):
+            sc.scene.spawn.func = functools.partial(
+                spawn_scene_with_physics_fixes, physics_fixes=False if fixes is False else dict(fixes or {}),
+                prop_offsets=dict(spec.get("prop_offsets") or {}), box_colliders=dict(spec.get("box_colliders") or {}),
+                tray_colliders=dict(spec.get("tray_colliders") or {}))
     if spec.get("ground"):
         sc.ground = AssetBaseCfg(prim_path="/World/GroundPlane", spawn=sim_utils.GroundPlaneCfg())
     if spec.get("dome_light", 0) > 0:
         sc.light = AssetBaseCfg(prim_path="/World/light",
-                                spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=float(spec["dome_light"])))
+                                spawn=sim_utils.DomeLightCfg(color=tuple(float(c) for c in spec.get("dome_color") or DOME_COLOR),
+                                                             intensity=float(spec["dome_light"])))
     for name in ROBOT_ENTITIES:
         value = getattr(robot_scene, name, None)
         if value is not None:
@@ -103,6 +1769,50 @@ def apply_usd_task(env_cfg, spec: dict, robot_key: str) -> None:
         pos=tuple(pos), rot=yaw_quat(yaw), joint_pos={**init.joint_pos, **(r.get("joint_pos") or {})}))
     env_cfg.scene = scene
 
+    # scene physics (with a scene only: the calibration tasks without one keep the reference task's settings)
+    if spec.get("scene_usd"):
+        solver = str(spec.get("solver", "pgs")).lower()
+        if solver in ("pgs", "tgs"):
+            env_cfg.sim.physics.solver_type = 0 if solver == "pgs" else 1
+        # contacts slower than this do not bounce; the reference tasks use 0.01 m/s
+        if spec.get("bounce_threshold", 0.5) is not None:
+            env_cfg.sim.physics.bounce_threshold_velocity = float(spec.get("bounce_threshold", 0.5))
+
+    # lighting
+    from isaaclab.managers import EventTermCfg
+
+    scene_lights = float(spec.get("scene_lights", 1.0))
+    if scene_lights != 1.0:
+        env_cfg.events.scene_lights = EventTermCfg(func=scale_scene_lights, mode="startup", params={"factor": scene_lights})
+    if spec.get("ambient_light") is not None:
+        env_cfg.events.ambient_light = EventTermCfg(func=set_ambient_light, mode="startup",
+                                                    params={"intensity": float(spec["ambient_light"])})
+    if spec.get("scene_usd") and int(spec.get("settle_steps", 100)) > 0:
+        env_cfg.events.settle_scene = EventTermCfg(func=settle_scene, mode="startup",
+                                                   params={"steps": int(spec.get("settle_steps", 100))})
+    if spec.get("scene_usd"):
+        # every environment reset (episode end, sim API reset): the scene's props back to their rest poses
+        env_cfg.events.restore_scene_props = EventTermCfg(func=restore_scene_props, mode="reset")
+        env_cfg.events.usd_render_settings = EventTermCfg(func=apply_usd_render_settings, mode="startup",
+                                                          params={"usd_path": os.path.join(PROJECT_ROOT, spec["scene_usd"])})
+
+    # robot material finish (robots.robot_assets.apply_material_finish): a metallic surface only shows what it
+    # reflects. The reference tasks have an open dome light to reflect; in a USD scene (indoor: walls and ceiling
+    # hide the dome light) the metal parts (e.g. the G1-D upper body, metallic 1.0) render black. So by default the
+    # metallic is dropped and the roughness kept; SPEC "robot_metallic": True keeps the reference finish.
+    finish = getattr(env_cfg.events, "robot_material_finish", None)
+    if finish is not None and not spec.get("robot_metallic", False):
+        import inspect
+
+        from robots.robot_assets import apply_material_finish
+
+        sig = inspect.signature(apply_material_finish).parameters
+        params = dict(finish.params or {})
+        for key in ("metal", "dark", "black"):
+            roughness = (params.get(key) or sig[key].default)[1]
+            params[key] = (0.0, roughness)
+        finish.params = params
+
     # no task object: drop the reference task's object terms
     for group, names in ((env_cfg.terminations, ("success",)), (env_cfg.rewards, ("reward",)),
                          (env_cfg.events, ("reset_object",))):
@@ -110,7 +1820,16 @@ def apply_usd_task(env_cfg, spec: dict, robot_key: str) -> None:
             if hasattr(group, n):
                 setattr(group, n, None)
     if getattr(env_cfg, "event_manager", None) is not None:
-        # DDS "reset object" command: nothing to reset; "reset all" resets the robot (and the scene) as before
-        env_cfg.event_manager.register("reset_object_self", SimpleEvent(func=lambda env: None))
-        env_cfg.event_manager.register("reset_all_self", SimpleEvent(
-            func=lambda env: base_mdp.reset_scene_to_default(env, torch.arange(env.num_envs, device=str(env.device)))))
+        # DDS "reset object" command: the scene's props back to their rest poses (the robot stays); "reset all":
+        # the robot and the registered assets too
+        def _reset_objects(env):
+            n = restore_all_scene_props(env)
+            print(f"[usd_scene] reset object: {n} moved scene props put back")
+
+        def _reset_all(env):
+            base_mdp.reset_scene_to_default(env, torch.arange(env.num_envs, device=str(env.device)))
+            n = restore_all_scene_props(env)
+            print(f"[usd_scene] reset all: robot + {n} moved scene props put back")
+
+        env_cfg.event_manager.register("reset_object_self", SimpleEvent(func=_reset_objects))
+        env_cfg.event_manager.register("reset_all_self", SimpleEvent(func=_reset_all))

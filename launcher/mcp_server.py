@@ -25,6 +25,41 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROTOCOL = "2024-11-05"
 
 
+EMPTY_LISTS = {"resources/list": "resources", "resources/templates/list": "resourceTemplates", "prompts/list": "prompts"}
+
+INSTRUCTIONS = (
+    "Unitree robots in the Isaac Lab simulation (DDS domain 1) and on the real robot (DDS domain 0), through the "
+    "launcher. Every tool result has a one-line `summary`; errors carry a code and say what to change.\n"
+    "START: list_tasks -> launch_sim (option dds_iface: 'lo' keeps the simulator's DDS on this machine) -> "
+    "wait_sim_ready (the first start takes minutes; repeat it while it says still starting).\n"
+    "SEE: get_camera_image(info=true) gives the image together with the camera geometry; locate_point turns pixels "
+    "into a 3D point of the robot base frame (two eyes of the head camera, or the wrist camera from two gripper "
+    "positions). The head camera finds things (1 - 2 cm at 0.5 m), the wrist camera measures them for a grasp. "
+    "scene_get_objects / sim_get_state are simulator ground truth - not available on a real robot.\n"
+    "MOVE THE BODY: before any base motion the surroundings are measured, not assumed: locate_point gives the "
+    "obstacles (head stereo pair, base frame), check_base_clearance says how far the base may go and whether it "
+    "may turn (the body outline comes from the robot's URDF). Then drive_base (distance / heading, closed loop) "
+    "with the same `obstacles`: it cuts "
+    "a forward drive short of them (`clipped`) and does not start a turn that would sweep one (`blocked`). Without "
+    "obstacles nothing is checked and `blocked` only reports contact. A cut or blocked drive is `reached: false`: "
+    "look again. Unmeasured space is not known to be free. move_base is a timed velocity (also the lift); "
+    "set_joint_positions moves the waist. Hold the arms with move_ee before driving.\n"
+    "MOVE THE ARMS: get_ee_pose -> check_reach (which candidate poses are reachable at this lift / waist: choose "
+    "the approach direction with it, nothing moves) -> move_ee (asynchronous like a ROS 2 action; wait=true "
+    "blocks) -> set_gripper. One motion command at a time, and look at its result (and at an image) before the "
+    "next: a refused or aborted command means the robot is not where the next command assumes. Whether a pose is "
+    "reachable depends on the lift height and the waist pitch; the arm's path between two poses is not a straight "
+    "line, so retreat upwards out of containers before moving sideways and keep the hand's orientation between "
+    "approach, grasp and lift where possible.\n"
+    "GRASP (parallel gripper): open -> a standoff point 8 - 10 cm back along the approach axis -> measure the "
+    "object with the wrist camera -> descend along the approach axis with the object's centre at the pad centre "
+    "(get_ee_pose: tcp.gripper) -> set_gripper close: `holding` and the measured width tell whether something is "
+    "between the fingers -> lift straight up before moving sideways.\n"
+    "UNDO: reset_sim(kind='object') puts the movable things of the scene back and leaves the robot where it is; "
+    "emergency_stop stops every command stream."
+)
+
+
 def log(*a):
     print("[unitree-sim mcp]", *a, file=sys.stderr, flush=True)
 
@@ -100,11 +135,13 @@ def main():
             if method == "initialize":
                 result = {"protocolVersion": params.get("protocolVersion") or PROTOCOL,
                           "capabilities": {"tools": {"listChanged": False}},
-                          "serverInfo": {"name": "unitree-sim", "version": "1.0.0"},
-                          "instructions": "Unitree Isaac Lab simulation (DDS domain 1) and real robot (DDS domain 0). "
-                                          "Typical flow: list_tasks -> launch_sim -> wait_sim_ready -> "
-                                          "get_robot_state / get_camera_image / move_base / set_joint_positions."}
+                          "serverInfo": {"name": "unitree-sim", "version": "1.1.0"},
+                          "instructions": INSTRUCTIONS}
             elif method == "ping":
+                result = {}
+            elif method in EMPTY_LISTS:  # asked by some clients although the capability is not announced
+                result = {EMPTY_LISTS[method]: []}
+            elif method == "logging/setLevel":
                 result = {}
             elif method == "tools/list":
                 r = L.request("GET", "/api/agent/tools", timeout=30)
@@ -113,11 +150,15 @@ def main():
                 result = {"tools": [{"name": t["name"], "description": t["description"],
                                      "inputSchema": t["inputSchema"]} for t in r["data"]]}
             elif method == "tools/call":
-                r = L.request("POST", "/api/agent/call", {"name": params.get("name"),
-                                                          "arguments": params.get("arguments") or {}, "source": "mcp"})
+                try:
+                    r = L.request("POST", "/api/agent/call", {"name": params.get("name"),
+                                                              "arguments": params.get("arguments") or {}, "source": "mcp"})
+                except (RuntimeError, OSError) as e:  # launcher down or not answering: a tool error the model can read
+                    r = {"ok": False, "code": "LAUNCHER_UNREACHABLE", "error": str(e)}
                 if not r.get("ok"):
+                    rid = f" (request_id {r['request_id']})" if r.get("request_id") else ""
                     result = {"content": [{"type": "text", "text": f"Error [{r.get('code') or 'BACKEND_ERROR'}]: "
-                                                                   f"{r.get('error')} (request_id {r.get('request_id')})"}],
+                                                                   f"{r.get('error')}{rid}"}],
                               "isError": True}
                 else:
                     data = r.get("data") or {}

@@ -19,7 +19,7 @@ rt/lowstate (time-corrected with its board tick).
   up to ~20 % above the command (few recordings).
 """
 
-from robots.sysid import AxisResponse, MobileBaseSysID
+from robots.sysid import AxisResponse, MobileBaseSysID, selected
 
 R1A7D_GEAR_VMAX = {"low": 0.55, "mid": 1.0, "high": 1.5}  # [m/s] full stick / |rt/cmd_vel.linear.x| = 1
 R1A7D_MAX_ANGULAR_VEL = 1.2  # [rad/s] at |rt/cmd_vel.angular.z| = 1 (all gears; measured 1.18 .. 1.20)
@@ -36,3 +36,5 @@ R1A7D_SYSID = MobileBaseSysID(
     state_rate=50.0,  # rt/state_vel, rt/height_state, rt/height_alarm
     source="real R1-D, remote drives in all 3 gears + IMU; rt/cmd_vel delay assumed",
 )
+
+R1A7D_SYSID = selected(R1A7D_SYSID)  # UNITREE_SIM_ALIGN=0: ideal response (robots/sysid/__init__.py)

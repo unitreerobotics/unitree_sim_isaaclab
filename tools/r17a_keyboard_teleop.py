@@ -46,6 +46,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from arm_ik import CartesianArms  # noqa: E402
+from teleop_sync import RESYNC_MSG, SimWatch  # noqa: E402
 from g1d_keyboard_teleop import GRIPPER_RANGE, GRIPPER_RATE, RATE_HZ, Keyboard, cartesian_keys, clamp  # noqa: E402
 from robots.dex2_5_hand import DEX2_5_LOWCMD_SLOTS, DEX2_5_MAX_TORQUE  # noqa: E402  (no simulator imports)
 from robots.linkerhand_o6 import O6_NUM_MOTORS, O6_RAW_MAX, fraction_closed_to_raw, raw_to_fraction_closed  # noqa: E402
@@ -88,7 +89,8 @@ class R17AKeyboardTeleop:
         self.o6_pub = ChannelPublisher("rt/linkerhand/left/cmd", MotorCmds_)
         self.o6_pub.Init()
         self.lowstate = self.grip_state = self.o6_state = None
-        ChannelSubscriber("rt/lowstate", LowState_).Init(lambda m: setattr(self, "lowstate", m), 1)
+        self.sim = SimWatch()
+        ChannelSubscriber("rt/lowstate", LowState_).Init(self._on_lowstate, 1)
         ChannelSubscriber("rt/dex1/left/state", MotorStates_).Init(lambda m: setattr(self, "grip_state", m), 1)
         ChannelSubscriber("rt/linkerhand/left/state", MotorStates_).Init(lambda m: setattr(self, "o6_state", m), 1)
         self._sim_state_sub = ChannelSubscriber("rt/sim_state", String_)
@@ -98,6 +100,10 @@ class R17AKeyboardTeleop:
         self.o6_close = 0.0  # O6 closure fraction 0 open .. 1 closed (all 6 joints)
         self.hand_tau = {"left": 0.0, "right": 0.0}  # Dex2-5 motor torque (fingers and thumb of a hand alike)
         self.arms = None
+
+    def _on_lowstate(self, msg):
+        self.sim.on_state(msg)  # simulator (re)start detection (tools/teleop_sync.py)
+        self.lowstate = msg
 
     def _on_sim_state(self, msg):
         if self.task_name is None:
@@ -123,15 +129,24 @@ class R17AKeyboardTeleop:
         self.sides = tuple(R17A_ARMS[self.hand])
         print(f"robot: {len(self.sides)} arm(s) with {self.hand} [{reason}]")
         if self.lowstate is None:
-            print("no rt/lowstate received - is sim_main.py running with --robot_type r17a? Starting from zero targets.")
+            print("no rt/lowstate received - is sim_main.py running with --robot_type r17a? Commanding once it is there.")
+            self._make_arms()
         else:
-            for i in range(NUM_MOTORS):  # start from the current pose so nothing jumps
-                self.q[i] = float(self.lowstate.motor_state[i].q)
-            if self.hand == "dex1" and self.grip_state is not None and len(self.grip_state.states):
-                self.grip = clamp(float(self.grip_state.states[0].q), *GRIPPER_RANGE)
-            if self.hand == "o6" and self.o6_state is not None and len(self.o6_state.states) >= O6_NUM_MOTORS:
-                self.o6_close = sum(raw_to_fraction_closed(s.q) for s in self.o6_state.states[:O6_NUM_MOTORS]) / O6_NUM_MOTORS
+            self.sync_from_state()
             print("connected.")
+
+    def sync_from_state(self):
+        """Targets = the simulator's current pose (start, and after a simulator restart) so nothing jumps."""
+        for i in range(NUM_MOTORS):
+            self.q[i] = float(self.lowstate.motor_state[i].q)
+        if self.hand == "dex1" and self.grip_state is not None and len(self.grip_state.states):
+            self.grip = clamp(float(self.grip_state.states[0].q), *GRIPPER_RANGE)
+        if self.hand == "o6" and self.o6_state is not None and len(self.o6_state.states) >= O6_NUM_MOTORS:
+            self.o6_close = sum(raw_to_fraction_closed(s.q) for s in self.o6_state.states[:O6_NUM_MOTORS]) / O6_NUM_MOTORS
+        self._make_arms()
+        self.sim.synced()
+
+    def _make_arms(self):
         tips = {s: R17A_TCP[self.hand][s][0] for s in self.sides}
         tcp = R17A_TCP[self.hand][self.sides[0]][1]
         q_arms = [v for s in self.sides for v in self.q[ARM_SLOTS[s]:ARM_SLOTS[s] + 7]]
@@ -143,6 +158,8 @@ class R17AKeyboardTeleop:
             self.arms._sync_targets()
 
     def publish(self):
+        if not self.sim.ready():
+            return  # no simulator (or a new one not synced yet): command nothing
         msg = unitree_hg_msg_dds__LowCmd_()
         msg.mode_pr = 0
         msg.mode_machine = int(self.lowstate.mode_machine) if self.lowstate is not None else 0
@@ -170,6 +187,9 @@ class R17AKeyboardTeleop:
             self.o6_pub.Write(h)
 
     def step(self, held, once, dt):
+        if self.sim.needs_sync():
+            self.sync_from_state()
+            print(RESYNC_MSG)
         for k in once:
             if k == "tab":
                 self.arms.cycle_side()

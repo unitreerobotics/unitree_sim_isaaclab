@@ -1,0 +1,251 @@
+# H2-D + Dex1-1 (2026-11-23). URDF: unitree_sim_isaaclab assets/urdf/h2d_description/h2d.urdf (bundled in
+# assets/urdf/h2d_dex1/; joint model == unirobot h2_d_flagship/dex1_1/h2d.urdf, the hardware-validated one).
+# Body: base_link -> waist_heave_joint (lift, real q -0.45..0 = height - 0.45) -> waist_pitch_joint (axis -Y, -2..0,
+# forward flexion = negative q) -> arms / head. No waist yaw. The waist_pitch_link origin is 6.9 cm off the shoulder
+# mid-line, so the observation frame is a centred link inserted before the arms / head (virtual yaw, held at 0). One file per type.
+name: h2d_dex1
+urdf: ../../assets/urdf/h2d_description/h2d.urdf  # this repository (identical to the training URDF)
+urdf_env: H2D_URDF_PATH
+urdf_build:
+  lift_split: {joint: waist_heave_joint, stage2: waist_heave_stage2_joint}
+  virtual_joints:
+  - name: torso_center_virtual_joint
+    parent: waist_pitch_link
+    xyz: [0.0, -0.0693, 0.141]  # shoulders at z 0.248 like the G1-D torso frame
+    axis: [0, 0, 1]
+    reparent: [right_shoulder_pitch_joint, left_shoulder_pitch_joint, head_pitch_joint]
+frame_link: torso_center_virtual_link
+flange_link: right_wrist_yaw_link
+ee_base_link: right_dex1_base_link
+tcp_offset: [0.110, 0.0, 0.0]
+arm_joints: [right_shoulder_pitch_joint, right_shoulder_roll_joint, right_shoulder_yaw_joint, right_elbow_joint, right_wrist_roll_joint,
+  right_wrist_pitch_joint, right_wrist_yaw_joint]
+base:
+  lift_joints: [waist_heave_joint, waist_heave_stage2_joint]
+  waist_pitch_joint: waist_pitch_joint
+  waist_yaw_joint: torso_center_virtual_joint
+gripper:
+  joints: [right_dex1_finger_joint_1, right_dex1_finger_joint_2]
+  q_open: [0.0245, 0.0245]
+  q_closed: [-0.02, -0.02]
+posture_links: {shoulder: right_shoulder_pitch_link, elbow: right_elbow_link}
+ee_mirrored: false
+mirror_joint_sign: [1, -1, -1, 1, -1, 1, -1]
+effort_limits: [130, 60, 60, 60, 60, 10, 10]
+left_arm_boxes: [l_upper_arm, l_forearm, l_wrist, l_gripper]
+spheres:
+- link: right_shoulder_roll_link
+  center: [0.0005, -0.003, -0.0638]
+  radius: 0.0627
+  self_check: none
+- link: right_shoulder_roll_link
+  center: [-0.0008, -0.0011, -0.0013]
+  radius: 0.0572
+  self_check: none
+- link: right_shoulder_yaw_link
+  center: [0.0014, -0.0104, -0.0771]
+  radius: 0.0503
+  self_check: all
+- link: right_shoulder_yaw_link
+  center: [0.0143, -0.0239, -0.1274]
+  radius: 0.0418
+  self_check: all
+- link: right_shoulder_yaw_link
+  center: [-0.0003, 0.0015, -0.0198]
+  radius: 0.0486
+  self_check: skip:torso_top  # box corner; real upper-arm contacts are caught by the other spheres (mesh check 11-23)
+- link: right_elbow_link
+  center: [0.1027, 0.0226, -0.014]
+  radius: 0.0521
+  self_check: all
+- link: right_elbow_link
+  center: [0.0307, 0.0221, -0.0037]
+  radius: 0.0553
+  self_check: all
+- link: right_elbow_link
+  center: [-0.0, 0.0295, 0.0001]
+  radius: 0.0484
+  self_check: all
+- link: right_wrist_roll_link
+  center: [0.019, -0.0002, 0.0]
+  radius: 0.0486
+  self_check: all
+- link: right_wrist_roll_link
+  center: [0.0622, -0.0001, -0.0001]
+  radius: 0.0503
+  self_check: all
+- link: right_wrist_pitch_link
+  center: [0.0592, 0.0309, -0.0004]
+  radius: 0.0504
+  self_check: all
+- link: right_wrist_yaw_link
+  center: [0.0201, -0.0, 0.0003]
+  radius: 0.047
+  self_check: all
+- link: right_wrist_yaw_link
+  center: [-0.0032, 0.0002, 0.0004]
+  radius: 0.0485
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.0135, 0.0002, 0.0005]
+  radius: 0.0291
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.0533, 0.0, -0.0095]
+  radius: 0.0395
+  self_check: all
+- link: right_dex1_base_link
+  center: [0.0533, 0.0, 0.0095]
+  radius: 0.0395
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.1192, -0.0271, -0.0106]
+  radius: 0.0157
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.0849, -0.0272, -0.0]
+  radius: 0.0188
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.119, -0.0272, 0.0102]
+  radius: 0.0157
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.1361, -0.0252, 0.0]
+  radius: 0.0097
+  self_check: all
+- link: right_dex1_finger_link_1
+  center: [0.1018, -0.029, 0.0]
+  radius: 0.0174
+  self_check: all
+# finger 2 = mirror image (y -> -y) of finger 1: the bimanual left/right mirror check needs it (11-23)
+- link: right_dex1_finger_link_2
+  center: [0.1192, 0.0271, -0.0106]
+  radius: 0.0157
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.0849, 0.0272, -0.0]
+  radius: 0.0188
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.119, 0.0272, 0.0102]
+  radius: 0.0157
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.1361, 0.0252, 0.0]
+  radius: 0.0097
+  self_check: all
+- link: right_dex1_finger_link_2
+  center: [0.1018, 0.029, 0.0]
+  radius: 0.0174
+  self_check: all
+body_boxes:
+- name: torso_low
+  link: waist_pitch_link
+  center: [0.0046, -0.06, 0.021]
+  size: [0.1656, 0.1463, 0.1679]
+- name: torso
+  link: waist_pitch_link
+  center: [-0.0019, -0.0675, 0.2001]
+  size: [0.2052, 0.2347, 0.2097]
+- name: torso_top
+  link: waist_pitch_link
+  center: [-0.0004, -0.0678, 0.392]
+  size: [0.2036, 0.265, 0.1939]
+- name: waist_heave
+  link: waist_heave_link
+  center: [0.0418, -0.001, -0.0001]
+  size: [0.3044, 0.168, 0.21]
+- name: chassis
+  link: pelvis_link
+  center: [-0.0106, -0.0003, 0.0422]
+  size: [0.6247, 0.5832, 0.2093]
+- name: column
+  link: pelvis_link
+  center: [-0.1363, 0.0, 0.6182]
+  size: [0.1363, 0.145, 0.8923]
+- name: neck
+  link: head_pitch_link
+  center: [0.0, 0.0225, 0.0487]
+  size: [0.082, 0.0882, 0.1795]
+- name: head
+  link: head_yaw_link
+  center: [0.0226, 0.0, 0.0115]
+  size: [0.1931, 0.15, 0.2174]
+- name: l_upper_arm
+  link: left_shoulder_yaw_link
+  center: [0.0069, 0.001, -0.0787]
+  size: [0.1042, 0.0905, 0.1831]
+- name: l_forearm
+  link: left_elbow_link
+  center: [0.0452, -0.0237, -0.0057]
+  size: [0.1783, 0.0905, 0.0992]
+- name: l_wrist
+  link: left_wrist_pitch_link
+  center: [0.0766, -0.031, -0.0006]
+  size: [0.1111, 0.0801, 0.0869]
+- name: l_gripper
+  link: left_dex1_base_link
+  center: [0.0716, 0.0, 0.0]
+  size: [0.1533, 0.0879, 0.072]
+sim:
+  candidates: [[g1d_arm_reach.sim_h2d, H2D_CFG_WITH_DEX1]]  # server unitree_sim_isaaclab has no H2-D config
+  locked_wheels: [.*_wheel_roll_joint]
+  base_clearance: 0.02
+task:
+  lift_range: [0.0, 0.45]        # height above the lowest position (real joint q = height - 0.45)
+  waist_pitch_range: [-0.5, 0.0] # joint q (axis -Y): forward flexion is negative; same 0.5 rad as the G1-D
+  pitch_zero_prob: 0.4
+  waist_yaw_range: [0.0, 0.0]    # no waist yaw (virtual joint)
+  config_net_yaw_range: [0.0, 0.0]
+  # arm ~1.12x the R1-D one: R1-D workspaces scaled about the shoulder (shoulder at z 0.248 in this frame)
+  tcp_workspace:
+  - [-0.05, 0.62]
+  - [-0.67, 0.15]
+  - [-0.47, 0.47]
+  close_region:                  # widened 11-23: close pairs found 12 % -> 17 % of episodes (R1-D 17 %)
+  - [0.20, 0.60]
+  - [-0.08, 0.08]
+  - [-0.32, 0.25]
+  obstacle_workspace:
+  - [0.0, 0.72]
+  - [-0.78, 0.78]
+  - [-0.55, 0.50]
+  start_rest_prob: 0.0           # no real rest pose recorded for the H2-D yet
+  extra_joint_ranges: {head_pitch_joint: [-0.5236, 0.83775], head_yaw_joint: [-1.7453, 1.7453]}
+  lift_obs_bias: 0.005
+dds:
+  # H2-D (unirobot h2_d_flagship + base_group.h2_d_base, unitree_sim_isaaclab action_provider_h2d_dds.py):
+  # rt/lowstate / rt/lowcmd: left arm 15-21, right arm 22-28, head 29 / 30; no waist yaw motor (slot 12 unused).
+  # Waist pitch on its own topics rt/waistpitchstate (MotorState_) / rt/waistpitchcmd (MotorCmd_), q = forward
+  # flexion = -joint q; the real waist moves with the move_service profile (~0.24 rad/s). Lift rt/hispeed_state /
+  # rt/cmd_hispeed as on the G1-D (height y [m] 0..0.45, speed normalized -1..1). Dex1-1 wired externally
+  # (rt/dex1/<side>/state, read only here).
+  extra_joint_slots: {head_pitch_joint: 29, head_yaw_joint: 30}
+  waist_yaw_slot: null            # no waist yaw: slot 12 reads 0, never commanded
+  waist_pitch: {mode: topic, state: rt/waistpitchstate, cmd: rt/waistpitchcmd, sign: -1.0, kp: 500.0, kd: 12.0,
+                max_speed: 0.24}   # [rad/s] real waist (move_service profile); MuJoCo limits its target the same way
+  waist_speed: 0.2                 # [rad/s] ramp of the waist target in move_body (below the waist's 0.24)
+  hold_slots: {29: [40.0, 1.5], 30: [40.0, 1.5]}   # head: held where it is (unirobot head gains); a slot left out goes limp
+  lift_max: 0.45
+  lift_speed_full: 0.078          # [m/s] at |z| = 1: MEASURED ON THE G1-D, not yet on an H2-D (check on the robot)
+mujoco:
+  # MuJoCo uses convex hulls: the base mesh (chassis + column behind the torso) is split at the chassis top
+  split_meshes: {pelvis_link: [0.17], base_link: [0.17]}
+train:
+  # unirobot h2_d_flagship references (H2 EDU values, not H2-D factory parameters)
+  arm_kp: [300, 300, 300, 300, 40, 40, 40]
+  arm_kd: [3, 3, 3, 3, 1.5, 1.5, 1.5]
+  joint_friction: [0.0, 0.1]
+  joint_armature: [0.0036, 0.009]
+  config_net: assets/config_net_h2d_dex1.pt
+  config_net_samples: 4000000
+  config_net_chunk: 20000
+  config_net_lr: 3.0e-4
+  flags: noik,hz50,energy,posture,cfgnet,tool   # tool: random TCP per arm / episode (user, 2026-11-23)
+  init_checkpoint: /mnt/raid0/.lv/g1d_test_v2/logs/bi_coll/final.pt
+  init_add_tool: true   # bi_coll has no random-TCP input: widened with zero-weight columns first
+  stages:
+  - {name: distill, iterations: 400, start_iter: 10400}
+  - {name: ppo, iterations: 3000}
+  num_envs: 4096
