@@ -133,3 +133,6 @@ ${data}
 .claude/*
 AGENTS.md
 CLAUDE.md
+
+# 未实现的设计文档（不跟踪，实现后删除）
+design/

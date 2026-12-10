@@ -34,8 +34,9 @@ DT = 0.01  # [s] model step (simulator control step at --step_hz 100)
 
 
 # ------------------------------------------------------------------------------------------------ loading
-def _topic_series(d: str, side: str, topic: str, type_name: str, fields=None):
-    path = os.path.join(d, M.rec_filename(side, topic))
+def _topic_series(d: str, side: str, topic: str, type_name: str, fields=None, sim_dir: Optional[str] = None):
+    base = os.path.join(d, "sim_runs", sim_dir) if side == "sim" and sim_dir else d
+    path = os.path.join(base, M.rec_filename(side, topic))
     if not os.path.isfile(path):
         return None
     ts, cols = M.load_arrays(path, type_name, fields)
@@ -273,10 +274,10 @@ def analyze_base(d: str, meta: dict, sysid) -> Optional[dict]:
 
 
 # ------------------------------------------------------------------------------------------------ joints
-def analyze_joints(d: str, meta: dict) -> Optional[dict]:
+def analyze_joints(d: str, meta: dict, sim_dir: Optional[str] = None) -> Optional[dict]:
     robot = meta["robot"]
     real = _topic_series(d, "real", "rt/lowstate", "LowState_", ["q"])
-    sim = _topic_series(d, "sim", "rt/lowstate", "LowState_", ["q"])
+    sim = _topic_series(d, "sim", "rt/lowstate", "LowState_", ["q"], sim_dir=sim_dir)
     if real is None or sim is None:
         return {"joints": [], "notes": ["需要同时有真机和仿真的 rt/lowstate（镜像录制，或录制后“回放到仿真”）"]}
     cmd = _topic_series(d, "real", "rt/lowcmd", "LowCmd_", ["q", "mode", "kp"])
@@ -284,14 +285,21 @@ def analyze_joints(d: str, meta: dict) -> Optional[dict]:
     st, sq = sim[0], np.asarray(sim[1]["q"])
     aligned = None
     ae = _arm_excite_meta(d)
-    if ae:  # arm excitation: both on the plan's time line (the simulator ran along its own simulated time)
-        sr, ss = ae["sides"]["real"], ae["sides"]["sim"]
-        sim_t = _topic_series(d, "sim", "rt/lowstate", "LowState_", ["q", "tick"])
-        rt = rt - sr["t_run"]
-        st, sq = (np.asarray(sim_t[1]["tick"], float) - ss["tick_run"]) / 1000.0, np.asarray(sim_t[1]["q"])
+    if ae:  # arm excitation: align to the plan's time line and compare only the excitation segment
+        sr = ae["sides"]["real"]
+        ss = ae["sides"].get("sim") or {}
+        if "tick_run" in ss:  # both sides ran the plan together: sim along its own simulated time (tick)
+            sim_t = _topic_series(d, "sim", "rt/lowstate", "LowState_", ["q", "tick"], sim_dir=sim_dir)
+            rt = rt - sr["t_run"]
+            st, sq = (np.asarray(sim_t[1]["tick"], float) - ss["tick_run"]) / 1000.0, np.asarray(sim_t[1]["q"])
+            note = "真机按墙钟，仿真按仿真时间"
+        else:  # replay: the simulator's recorded time already maps onto the real wall clock (dds_worker.replay tmap)
+            rt = rt - sr["t_run"]
+            st = st - sr["t_run"]
+            note = "回放：仿真时间戳已映射到真机壁钟"
         if cmd is not None:
             cmd = (cmd[0] - sr["t_run"], cmd[1])
-        aligned = (f"按激励轨迹时间对齐（真机按墙钟，仿真按仿真时间），只比较两侧命令完全相同的激励段 "
+        aligned = (f"按激励轨迹时间对齐（{note}），只比较两侧命令完全相同的激励段 "
                    f"{ae['excite'][0]:.1f}–{ae['excite'][1]:.1f} s")
     t0, t1 = max(rt[0], st[0]), min(rt[-1], st[-1])
     if aligned:  # the moves from / back to each side's own start pose differ: the excitation only
@@ -352,7 +360,8 @@ def analyze_joints(d: str, meta: dict) -> Optional[dict]:
 
 
 def _arm_excite_meta(d: str) -> Optional[dict]:
-    """arm_excite.json of a recording with both sides run (t_run / tick_run known), else None."""
+    """arm_excite.json of a recording, when the real side ran (t_run known); sides.sim is present only when the
+    simulator ran the plan alongside (tick_run known), not for a replay."""
     path = os.path.join(d, "arm_excite.json")
     if not os.path.isfile(path):
         return None
@@ -361,8 +370,7 @@ def _arm_excite_meta(d: str) -> Optional[dict]:
             ae = json.load(f)
     except (OSError, ValueError):
         return None
-    sides = ae.get("sides") or {}
-    if "t_run" in sides.get("real", {}) and "tick_run" in sides.get("sim", {}):
+    if "t_run" in (ae.get("sides") or {}).get("real", {}):
         return ae
     return None
 
@@ -413,7 +421,9 @@ def _fmt(v):
 
 def _axis_src(a) -> str:
     return (f"AxisResponse(delay={_fmt(a.delay)}, gain={_fmt(a.gain)}, accel={_fmt(a.accel)}, "
-            f"decel={_fmt(a.decel)}, tau={_fmt(a.tau)})")
+            f"decel={_fmt(a.decel)}, tau={_fmt(a.tau)}"
+            + "".join(f", {k}={_fmt(getattr(a, k))}" for k in ("accel_neg", "decel_neg") if getattr(a, k, None) is not None)
+            + ")")
 
 
 def render_sysid(robot: str, s, note: str) -> str:
@@ -425,7 +435,7 @@ def render_sysid(robot: str, s, note: str) -> str:
 {note}
 """
 
-from robots.sysid import AxisResponse, {"JointSysID, " if s.joints else ""}MobileBaseSysID{", WaistPitchSysID" if getattr(s, "waist_pitch", None) else ""}
+from robots.sysid import AxisResponse, {"JointSysID, " if s.joints else ""}MobileBaseSysID{", WaistPitchSysID" if getattr(s, "waist_pitch", None) else ""}, selected
 
 {b["sysid_name"]} = MobileBaseSysID(
     robot={json.dumps(s.robot)},
@@ -439,6 +449,7 @@ from robots.sysid import AxisResponse, {"JointSysID, " if s.joints else ""}Mobil
     state_rate={_fmt(s.state_rate)},  # [Hz] base state topics
     source={json.dumps(s.source, ensure_ascii=False)},{_joints_src(s)}{_waist_pitch_src(s)}
 )
+{b["sysid_name"]} = selected({b["sysid_name"]})  # UNITREE_SIM_ALIGN=0: ideal response (robots/sysid/__init__.py)
 '''
 
 

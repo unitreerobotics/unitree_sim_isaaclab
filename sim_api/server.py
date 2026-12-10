@@ -267,6 +267,10 @@ class SimApiServer:
         if cmd == "set_joint_targets":  # both modes
             self._set_targets(a.get("targets"))
             return {"overridden": self.override.overridden}
+        if cmd == "align_optimize":
+            return self._align_optimize(a)
+        if cmd == "get_inertia":
+            return self._get_inertia(a.get("joint"))
         if cmd == "clear_joint_targets":
             if self.override:
                 self.override.clear()
@@ -337,7 +341,221 @@ class SimApiServer:
         self._last_episode_len = None
         return {"episode": self._episode_info(), "state": self._state(None)}
 
+    def _align_optimize(self, a):
+        """End-to-end (position-space) optimisation of the arm joint parameters (design/sim2real_joint_optimize_zh.md).
+
+        Replays the recorded excitation commands in-process (the action provider's replay source, not DDS), changing
+        the armature / friction / bias / gravity-scale between replays, and minimises the position RMS against the
+        recorded real joints. BLOCKS the main loop until it finishes (the simulator does not render meanwhile)."""
+        import numpy as np
+
+        from launcher import align_optimize as AO
+
+        rid = a.get("rid")
+        if not rid:
+            raise ApiError("INVALID_ARGUMENT", "rid: recording id")
+        ex = AO.load_excitation(rid)
+        all_joints = list(ex["names"])  # waist yaw (torso_Joint) included: its excitation is the last segment
+        joints = [n for n in (a.get("joints") or all_joints) if n in all_joints]
+        if not joints:
+            raise ApiError("INVALID_ARGUMENT", "joints: none of the excited joints")
+        ap = self.controller.action_provider
+        if ap is None or not hasattr(ap, "set_replay_commands"):
+            raise ApiError("UNSUPPORTED_CAPABILITY", "the action provider has no replay source (align_optimize)")
+
+        step_dt = float(self.env.step_dt)
+        bounds = {"armature": (0.0, 0.08), "viscous": (0.0, 0.5), "coulomb": (0.0, 1.5), "bias": (-1.0, 1.0),
+                  "gravity_scale": (-0.5, 0.5)}
+        params = tuple(a.get("params") or AO.PARAMS)  # e.g. the waist yaw: no gravity torque, a viscous term
+        if any(p not in AO.ALL_PARAMS for p in params):
+            raise ApiError("INVALID_ARGUMENT", f"params: from {list(AO.ALL_PARAMS)}")
+        for k, v in (a.get("bounds") or {}).items():  # e.g. the waist yaw: Coulomb friction identified at ~3 N m
+            if k not in bounds or len(v) != 2 or float(v[1]) <= float(v[0]):
+                raise ApiError("INVALID_ARGUMENT", f"bounds.{k}: [lo, hi] of one of {list(bounds)}")
+            bounds[k] = (float(v[0]), float(v[1]))
+        # windows [t0, t1] of the plan (seconds since t_run), each replayed alone from the real robot's state at t0:
+        # the waist yaw excitation is the plan's last segment (minute 7), and a joint held still reacts to the arm motion
+        # of another segment, so the cost of several windows is their duration-weighted mean. Without one: the whole
+        # excitation, replayed from the move to the working pose.
+        wl = a.get("windows") or ([a["window"]] if a.get("window") else None)
+        if wl:
+            wl = [[float(v[0]), float(v[1])] for v in wl]
+            if any(w[1] <= w[0] for w in wl):
+                raise ApiError("INVALID_ARGUMENT", "window(s): [t0, t1] seconds since t_run, t1 > t0")
+        else:
+            wl = [[float(ex["warm_start"]), float(ex["excite"][1])]]
+        pd_target = ap._pd_target.tolist()  # Isaac joint indices of the arm / waist-yaw joints
+        pd_slots = list(ap._pd_slots)       # their lowcmd motor slots (15..28, 12)
+        pd_names = list(ap._pd_names)       # joint names, aligned with pd_target / pd_slots
+        n_motor = max(max(pd_slots) + 1, 29)
+        robot = self.env.scene["robot"]
+        jpos_t = robot.data.joint_pos.torch
+        js = getattr(getattr(ap, "SYSID", None), "joints", None) or {}
+        # the simulator's own parameters of every PD joint: joints not optimised (or left out with ``joints``) keep
+        # them during the replays instead of being zeroed
+        full = {n: {k: getattr(j, k) for k in ("armature", "viscous", "coulomb", "static", "bias", "gravity_scale")}
+                for n, j in js.items()}
+
+        arm_kp_scale = float(a.get("arm_kp_scale", 1.0))  # diagnostic: scale the arm slots' kp (not the waist yaw, 12)
+
+        def commands(start, n_steps):
+            grid = start + np.arange(n_steps) * step_dt  # seconds since t_run, on the simulator's step grid
+            idx = np.clip(np.searchsorted(ex["cmd_t"], grid, side="left"), 0, len(ex["cmd_t"]) - 1)
+            cmds = []
+            for i in idx:
+                kp = ex["cmd"]["kp"][i].tolist()
+                if arm_kp_scale != 1.0:
+                    kp = [v * arm_kp_scale if s != 12 else v for s, v in enumerate(kp)]
+                cmds.append({"positions": ex["cmd"]["q"][i].tolist(), "velocities": ex["cmd"]["dq"][i].tolist(),
+                             "torques": ex["cmd"]["tau"][i].tolist(), "kp": kp,
+                             "kd": ex["cmd"]["kd"][i].tolist(), "modes": [int(m) for m in ex["cmd"]["mode"][i]]})
+            return grid, cmds
+        def run(theta, grid_, cmds_, traj_slots=None):
+            """Replay with ``theta``; the simulated joint positions [steps, motors]. With ``traj_slots`` (a list of
+            lowcmd motor slots), also return the commanded and simulated positions of those slots per step."""
+            ap._set_joint_params({**full, **theta})  # an optimised row has no static: static = coulomb (as apply writes)
+            self._reset(seed=0)
+            # start where the real robot was at the first replayed step: with a window (and a joint held away from its
+            # default) a reset to the default pose would make the PD drive there first and let the friction deadband
+            # show up as an error that the real robot never has
+            q0, dq0 = AO.real_state_at(ex, float(grid_[0]), pd_slots)
+            dev = ap._device
+            robot.write_joint_position_to_sim_index(position=torch.tensor([q0], dtype=torch.float32, device=dev),
+                                                    joint_ids=pd_target, env_ids=ap._env_ids)
+            robot.write_joint_velocity_to_sim_index(velocity=torch.tensor([dq0], dtype=torch.float32, device=dev),
+                                                    joint_ids=pd_target, env_ids=ap._env_ids)
+            ap.set_replay_commands(cmds_)  # after the reset: also clears the previous run's command history
+            sim_q = np.zeros((len(cmds_), n_motor), dtype=np.float32)
+            if traj_slots is not None:
+                cmd_q = np.zeros((len(cmds_), len(traj_slots)), dtype=np.float32)
+            else:
+                cmd_q = None
+            for k in range(len(cmds_)):
+                self.controller.step()
+                jpos = jpos_t[0]
+                for ti, slot in zip(pd_target, pd_slots):
+                    sim_q[k, slot] = float(jpos[ti])
+                if cmd_q is not None:
+                    for si, slot in enumerate(traj_slots):
+                        cmd_q[k, si] = float(cmds_[k]["positions"][slot])
+                if k == 0 and os.environ.get("ALIGN_DEBUG_INERTIA"):
+                    mm0 = _t(robot.data.mass_matrix)[0].diagonal()
+                    st0 = _t(robot.data.joint_stiffness)[0]
+                    print(f"[align_optimize] debug inertia: torso I={float(mm0[6 + pd_target[pd_slots.index(12)]]):.5f} "
+                          f"stiff={float(st0[pd_target[pd_slots.index(12)]]):.1f}", flush=True)
+            return sim_q, cmd_q
+
+        def score(theta, windows):
+            """Replay each window and score the joints: duration-weighted mean of the per-window mean RMS [deg]."""
+            tot = num = 0.0
+            per, detail = {}, {}
+            for w in windows:
+                g, c = commands(w[0], int(round((w[1] - w[0]) / step_dt)))
+                sw = (max(w[0], float(ex["excite"][0])), min(w[1], float(ex["excite"][1])))
+                r = AO.rms_objective(run(theta, g, c)[0], g, {**ex, "excite": sw}, joints)
+                m = r["summary"]["mean_deg"]
+                if m is None:
+                    return None, per
+                tot += m * (w[1] - w[0]); num += w[1] - w[0]
+                key = f"{w[0]:.2f}-{w[1]:.2f}"
+                per[key] = round(m, 4); detail[key] = r["per_joint"]
+            return (tot / num if num else None), (per, detail)
+
+        def trajectory(theta, w, slots):
+            """Replay window ``w`` and return the grid and, for the lowcmd ``slots``, the commanded and simulated
+            positions per step (for a per-frequency response comparison against the recorded real robot)."""
+            g, c = commands(w[0], int(round((w[1] - w[0]) / step_dt)))
+            sim_q, cmd_q = run(theta, g, c, traj_slots=slots)
+            return g, cmd_q, sim_q[:, slots]
+
+        def evaluate(x):
+            m = score(AO.vector_to_theta(x, joints, bounds, params=params), wl)[0]
+            return float(m) if m is not None else 999.0
+
+        self.controller.set_pacing(False)
+        try:
+            if a.get("evaluate_only"):  # no optimisation: all-zero / the simulator's parameters / candidates
+                zero = {n: {p: 0.0 for p in AO.ALL_PARAMS} for n in joints}
+                cands = {"zero": zero, "current": {}}
+                for name, th in (a.get("candidates") or {}).items():  # {name: {joint: {param: value}}}
+                    cands[name] = th
+                out = {"evaluate_only": True, "joints": joints, "windows": [list(w) for w in wl], "candidates": {}}
+                # trajectory output for a per-frequency comparison: {window: lowcmd slots} to replay and return
+                tw = a.get("traj_windows")
+                if tw:
+                    if any(len(v) != 2 for v in tw):
+                        raise ApiError("INVALID_ARGUMENT", "traj_windows: [[t0, t1], …]")
+                    tw = [[float(v[0]), float(v[1])] for v in tw]
+                traj_slots = [pd_slots[pd_names.index(n)] for n in (a.get("traj_joints") or []) if n in pd_names]
+                for name, th in cands.items():
+                    m, per = score(th, wl)
+                    row = {"mean_deg": None if m is None else round(m, 4),
+                           "per_window": per[0], "per_joint": per[1] if len(per) > 1 else per[0]}
+                    if tw and traj_slots:
+                        row["trajectory"] = {}
+                        for w in tw:
+                            g, cq, sq = trajectory(th, w, traj_slots)
+                            key = f"{w[0]:.2f}-{w[1]:.2f}"
+                            row["trajectory"][key] = {"t": g.tolist(), "cmd": cq.tolist(), "sim": sq.tolist()}
+                    out["candidates"][name] = row
+                    print(f"[align_optimize] evaluate {name}: {m} deg over {per}", flush=True)
+                return out
+            zero = {n: {p: 0.0 for p in AO.ALL_PARAMS} for n in joints}
+            # the identification in robots/sysid as the simulator runs it (static / viscous included)
+            current = {n: dict(full[n]) if n in full else dict(zero[n]) for n in joints}
+            zero_cost = score(zero, wl)[0]
+            current_cost = score(current, wl)[0]
+            print(f"[align_optimize] all-zero {zero_cost:.3f} deg, current sysid {current_cost:.3f} deg "
+                  f"(mean RMS over {len(wl)} window(s))", flush=True)
+            res = AO.differential_evolution(
+                evaluate, bounds, joints, popsize=int(a.get("popsize", 8)), max_iter=int(a.get("max_iter", 10)),
+                init=[zero, current], seed=int(a.get("seed", 0)), params=params,
+                progress=lambda it, c, _: print(f"[align_optimize] iter {it}: mean {c:.3f} deg", flush=True))
+            out = {"best": res["best"], "joints": joints, "evaluations": res["evaluations"], "history": res["history"],
+                   "params": list(params), "bounds": {p: list(bounds[p]) for p in params},
+                   "windows": [list(w) for w in wl], "objective": "mean joint position RMS [deg], windows weighted by duration",
+                   "train": {"zero": zero_cost, "current": current_cost, "best": res["best_cost"]}}
+            vl = a.get("val_window") or a.get("val_windows")
+            if vl:  # held-out: windows that were not optimised
+                vl = [[float(v[0]), float(v[1])] for v in ([vl] if not isinstance(vl[0], (list, tuple)) else vl)]
+                out["validation"] = {"windows": [list(w) for w in vl]}
+                for name, th in (("zero", zero), ("current", current), ("best", res["best"])):
+                    m, per = score(th, vl)
+                    out["validation"][name] = None if m is None else round(m, 4)
+                    out["validation"][name + "_per_window"] = per[0]
+                    out["validation"][name + "_per_joint"] = per[1] if len(per) > 1 else per[0]
+            return out
+        finally:  # also on an error: the simulator must go back to its own parameters and the DDS command source
+            ap._set_joint_params(js)
+            ap.set_replay_commands(None)
+            self.controller.set_pacing(self.mode == "realtime")
+
     # ================================================================== state
+    def _get_inertia(self, joint: str | None) -> dict:
+        """The joint-space mass matrix diagonal of the named joint (its effective inertia in kg·m² for revolute)."""
+        robot = self.env.scene["robot"]
+        names = list(robot.data.joint_names)
+        if joint and joint not in names:
+            raise ApiError("INVALID_ARGUMENT", f"joint {joint!r} not in {names}")
+        try:
+            mm = _t(robot.data.mass_matrix)[0]  # [base_dof + n_joints, base_dof + n_joints]
+        except Exception as e:
+            raise ApiError("UNSUPPORTED_CAPABILITY", f"mass matrix unavailable: {e}")
+        diag = mm.diagonal().tolist()
+        n_joints = len(names)
+        # the mass matrix's last n_joints rows/cols are the joint dofs, in joint_names order
+        off = len(diag) - n_joints
+        jdiag = {n: round(diag[off + i], 5) for i, n in enumerate(names)}
+        stiff = _t(robot.data.joint_stiffness)[0].tolist()
+        damp = _t(robot.data.joint_damping)[0].tolist()
+        out = {"dof": n_joints, "base_dof": off, "diagonal": jdiag,
+               "stiffness": {n: round(stiff[i], 3) for i, n in enumerate(names)},
+               "damping": {n: round(damp[i], 4) for i, n in enumerate(names)}}
+        if joint:
+            out["joint"] = joint
+            out["inertia"] = jdiag[joint]
+        return out
+
     def _status(self) -> dict:
         return {"mode": self.mode, "paused": self.paused, "tick": self.tick, "sim_time": self._sim_time(),
                 "stepping": self._step_job is not None,

@@ -200,6 +200,8 @@ class G1DDDSActionProvider(ActionProvider):
         self._dt = float(env.step_dt)
         self._env_ids = torch.tensor([0], device=device)
         self._last_episode_step = None
+        self._replay_cmds = None  # in-process replay source (align_optimize): overrides robot_dds
+        self._replay_idx = 0
         self._init_joint_sysid()  # needs _dt / _env_ids
         print(
             f"[{self.name}] DDS initialized: arms + waist + "
@@ -347,22 +349,49 @@ class G1DDDSActionProvider(ActionProvider):
         command delay (control steps per joint), bias / gravity scale for the effort (see _apply_arm_effort)."""
         js = getattr(self.SYSID, "joints", None) or {}
         n = len(self._pd_names)
-        get = lambda k: torch.tensor([float(getattr(js.get(nm), k, 0.0) or 0.0) for nm in self._pd_names], device=self._device)  # noqa: E731
         self._jd_steps = [max(0, int(round(float(getattr(js.get(nm), "delay", 0.0) or 0.0) / self._dt))) for nm in self._pd_names]
-        self._jd_bias, self._jd_gscale = get("bias"), get("gravity_scale")
         self._cmd_hist = []  # delayed lowcmd values of the motors: list of (q, dq, tau, kp, kd)
+        self._set_joint_params(js)
         have = [nm for nm in self._pd_names if nm in js]
-        if not have:
-            return
+        if have:
+            print(f"[{self.name}] real-joint properties (robots/sysid, {len(have)}/{n} joints): delay "
+                  f"{max(self._jd_steps) * self._dt * 1000:.0f} ms max, armature / friction / bias / gravity scale applied")
+
+    def _set_joint_params(self, js: dict):
+        """(Re)apply armature / friction / bias / gravity-scale of ``js`` to the running simulation. ``js`` maps a
+        joint name to a JointSysID (``SYSID.joints``) or a plain {param: value} dict (``align_optimize``); the command
+        delay is not changed here."""
+        def _raw(obj, k):
+            if obj is None:
+                return None
+            return obj.get(k) if isinstance(obj, dict) else getattr(obj, k, None)
+
+        def _val(obj, k):
+            return float(_raw(obj, k) or 0.0)
+
+        def _static(obj):  # JointSysID.static None (or absent) means "= coulomb"
+            s = _raw(obj, "static")
+            c = _val(obj, "coulomb")
+            # PhysX rejects static < dynamic friction (the joint then keeps no friction at all); the identification
+            # can give a static value slightly below the Coulomb one
+            return max(float(s), c) if s is not None else c
+
+        get = lambda k: torch.tensor([_val(js.get(nm), k) for nm in self._pd_names], device=self._device)  # noqa: E731
+        self._jd_bias, self._jd_gscale = get("bias"), get("gravity_scale")
         robot, ids = self.robot, self._pd_target
         robot.write_joint_armature_to_sim_index(armature=get("armature").unsqueeze(0), joint_ids=ids, env_ids=self._env_ids)
-        coul, visc = get("coulomb").unsqueeze(0), get("viscous").unsqueeze(0)
-        stat = torch.tensor([float(js[nm].static if nm in js and js[nm].static is not None else getattr(js.get(nm), "coulomb", 0.0) or 0.0)
-                             for nm in self._pd_names], device=self._device).unsqueeze(0)
-        robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=stat, joint_dynamic_friction_coeff=coul,
-                                                           joint_viscous_friction_coeff=visc, joint_ids=ids, env_ids=self._env_ids)
-        print(f"[{self.name}] real-joint properties (robots/sysid, {len(have)}/{n} joints): delay "
-              f"{max(self._jd_steps) * self._dt * 1000:.0f} ms max, armature / friction / bias / gravity scale applied")
+        stat = torch.tensor([_static(js.get(nm)) for nm in self._pd_names], device=self._device).unsqueeze(0)
+        robot.write_joint_friction_coefficient_to_sim_index(joint_friction_coeff=stat, joint_dynamic_friction_coeff=get("coulomb").unsqueeze(0),
+                                                           joint_viscous_friction_coeff=get("viscous").unsqueeze(0),
+                                                           joint_ids=ids, env_ids=self._env_ids)
+
+    def set_replay_commands(self, cmds):
+        """In-process command source for the end-to-end optimisation: a list of motor-cmd dicts
+        (positions / velocities / torques / kp / kd / modes, each a 35-motor list). When set, ``get_action`` reads the
+        next frame from here instead of rt/lowcmd."""
+        self._replay_cmds = cmds
+        self._replay_idx = 0
+        self._cmd_hist = []  # the delayed commands of a previous run must not leak into this one
 
     def _apply_arm_motors(self, mc):
         """The motors like the real ones: the lowcmd's kp / kd become the joint drive gains (written to the simulation
@@ -481,35 +510,41 @@ class G1DDDSActionProvider(ActionProvider):
 
             internal_grippers = {}  # side -> Dex1 motor q from lowcmd motors 31 / 33
             hand_modes = hand_torques = None  # lowcmd modes / torques for the Dex2-5 torque motors
-            if self.robot_dds:
+            mc = None
+            if self._replay_cmds is not None:  # in-process replay source (align_optimize): overrides robot_dds
+                if self._replay_idx < len(self._replay_cmds):
+                    mc = self._replay_cmds[self._replay_idx]
+                    self._replay_idx += 1
+            elif self.robot_dds:
                 cmd = self.robot_dds.get_robot_command()
                 if cmd and "motor_cmd" in cmd:
                     mc = cmd["motor_cmd"]
-                    positions = mc["positions"]
-                    modes = mc.get("modes") or [1] * len(positions)
-                    kps = mc.get("kp") or [0.0] * len(positions)
-                    slots = list(self._waist.values()) + list(self._waist_gated.values())
-                    n = max([_ARM_DDS_OFFSET + len(ARM_JOINTS)] + [slot + 1 for slot in slots])
-                    if len(positions) >= n:
-                        q = torch.tensor(positions[:n], dtype=torch.float32, device=self._device)
-                        self._targets.index_copy_(0, self._arm_target, q.index_select(0, self._arm_source))
-                        if self.MOTOR_PD:
-                            try:
-                                self._apply_arm_motors(mc)
-                            except Exception as e:  # never block the teleoperation: fall back to position targets
-                                self.MOTOR_PD = False
-                                print(f"[{self.name}] arm motor PD disabled ({e}); arms follow the position targets only")
-                        for j, slot in self._waist.items():
-                            if not (self.MOTOR_PD and slot in self.PD_EXTRA.values()):  # PD motors: delayed, set above
+            if mc:
+                positions = mc["positions"]
+                modes = mc.get("modes") or [1] * len(positions)
+                kps = mc.get("kp") or [0.0] * len(positions)
+                slots = list(self._waist.values()) + list(self._waist_gated.values())
+                n = max([_ARM_DDS_OFFSET + len(ARM_JOINTS)] + [slot + 1 for slot in slots])
+                if len(positions) >= n:
+                    q = torch.tensor(positions[:n], dtype=torch.float32, device=self._device)
+                    self._targets.index_copy_(0, self._arm_target, q.index_select(0, self._arm_source))
+                    if self.MOTOR_PD:
+                        try:
+                            self._apply_arm_motors(mc)
+                        except Exception as e:  # never block the teleoperation: fall back to position targets
+                            self.MOTOR_PD = False
+                            print(f"[{self.name}] arm motor PD disabled ({e}); arms follow the position targets only")
+                    for j, slot in self._waist.items():
+                        if not (self.MOTOR_PD and slot in self.PD_EXTRA.values()):  # PD motors: delayed, set above
+                            self._targets[j] = q[slot]
+                    if not self._pitch_topic_seen:
+                        for j, slot in self._waist_gated.items():
+                            if modes[slot] == 1:
                                 self._targets[j] = q[slot]
-                        if not self._pitch_topic_seen:
-                            for j, slot in self._waist_gated.items():
-                                if modes[slot] == 1:
-                                    self._targets[j] = q[slot]
-                    hand_modes, hand_torques = modes, mc.get("torques")
-                    for side, slot in (self.DEX1_LOWCMD_SLOTS.items() if self._dex1 else []):
-                        if slot < len(positions) and modes[slot] == 1 and kps[slot] > 0.0:
-                            internal_grippers[side] = positions[slot]
+                hand_modes, hand_torques = modes, mc.get("torques")
+                for side, slot in (self.DEX1_LOWCMD_SLOTS.items() if self._dex1 else []):
+                    if slot < len(positions) and modes[slot] == 1 and kps[slot] > 0.0:
+                        internal_grippers[side] = positions[slot]
             if self.pitch_dds:
                 cmd = self.pitch_dds.get_waist_pitch_command()
                 if cmd and "q" in cmd and float(cmd.get("stamp", 0.0)) >= self._start_time:

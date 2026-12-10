@@ -949,6 +949,8 @@ class Worker:
         if "sim" not in self.sides:
             raise RuntimeError("未连接仿真")
         d = c["dir"]
+        tag = c.get("tag")  # sim_runs/<tag>/: replayed simulator data (baseline / aligned / single)
+        sim_dir = os.path.join(d, "sim_runs", tag) if tag else d
         speed = max(0.1, min(4.0, float(c.get("speed") or 1.0)))
         cmd_topics = {t: ty for t, ty, k in P.robot_topics(self.robot, self.ee) if k == "cmd"}
         events = []
@@ -971,14 +973,14 @@ class Worker:
             if reset:
                 self.reset_sim({"category": "2"})
                 time.sleep(2.0)
-            for topic in sim.topics:  # drop old simulator files of this recording
+            for topic in sim.topics:  # drop old simulator files of this run
                 try:
-                    os.remove(os.path.join(d, M.rec_filename("sim", topic)))
+                    os.remove(os.path.join(sim_dir, M.rec_filename("sim", topic)))
                 except OSError:
                     pass
             wall0 = time.time()
             # record the simulator's response on the time line of the real recording
-            self.record_start({"dir": d, "sides": ["sim"], "kinds": ["state"], "purpose": "replay",
+            self.record_start({"dir": sim_dir, "sides": ["sim"], "kinds": ["state"], "purpose": "replay",
                                "tmap": lambda now: t_first + (now - wall0) * speed})
             sent = 0
             try:
@@ -1001,7 +1003,7 @@ class Worker:
                     info["sim_samples"] = sum(rec["counts"].values())
                     self.record_stop()
 
-        self._start_activity("replay", fn, {"dir": d, "progress": 0.0, "sent": 0, "events": len(events),
+        self._start_activity("replay", fn, {"dir": d, "tag": tag, "progress": 0.0, "sent": 0, "events": len(events),
                                             "duration": round((t_last - t_first) / speed, 1)})
 
     # ------------------------------------------------------------------ command dispatch

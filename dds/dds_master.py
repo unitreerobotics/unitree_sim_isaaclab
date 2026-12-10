@@ -6,6 +6,8 @@ from typing import Dict, List, Optional
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 from dds.dds_base import DDSObject
 
+PUBLISH_STOP_TIMEOUT = 2.0  # [s] wait for the publish loop to leave dds_publisher() before closing channels
+
 
 
 class DDSManager:    
@@ -104,7 +106,15 @@ class DDSManager:
         obj = self.objects[name]
         obj.publishing = False
         obj.subscribing = False
-        
+
+        # leave the publish loop before its channels are closed, otherwise it could publish into a
+        # released channel between the list update and the close
+        if name in self._pub_list:
+            self._pub_list.remove(name)
+        try:
+            obj.stop_communication()
+        except Exception as e:
+            print(f"[DDSManager] object '{name}' close failed: {e}")
         del self.objects[name]
         self._pub_interval.pop(name, None)
         self._pub_next_ts.pop(name, None)
@@ -217,9 +227,23 @@ class DDSManager:
 
 
     def stop_all_communication(self):
-        for name, obj in self.objects.items():
-            obj.stop_communication()    
-            self.publishing_running=False
-            self.subscribing_running=False
+        """Stop the publish loop, then close every object's channels and shared memory.
+
+        The publish loop is joined first: closing a channel while the loop is still inside dds_publisher()
+        would publish into a released resource. One object failing to close does not keep the others open.
+        """
+        self.publishing_running = False
+        self.subscribing_running = False
+        thread = self.publish_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=PUBLISH_STOP_TIMEOUT)
+            if thread.is_alive():
+                print(f"[DDSManager] publish loop still running after {PUBLISH_STOP_TIMEOUT} s; closing anyway")
+        self.publish_thread = None
+        for name, obj in list(self.objects.items()):
+            try:
+                obj.stop_communication()
+            except Exception as e:
+                print(f"[DDSManager] object '{name}' close failed: {e}")
 # global singleton instance
 dds_manager = DDSManager()

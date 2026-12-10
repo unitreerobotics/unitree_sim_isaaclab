@@ -138,6 +138,9 @@ class DdsLink:
                     meta["sim_source"] = "replay"
                     meta["replayed_at"] = time.time()
                     meta["replay_complete"] = not msg.get("stopped") and not msg.get("error")
+                    tag = (msg.get("info") or {}).get("tag")
+                    if tag and meta["replay_complete"]:
+                        meta["replay_tag"] = tag  # sim_runs/<tag>/ written by this replay
                     write_meta(os.path.basename(d), meta)
         self._event({k: v for k, v in msg.items() if k != "type"})
 
@@ -231,6 +234,17 @@ def rec_dir(rid: str) -> str:
     return os.path.join(RECORDINGS_DIR, rid)
 
 
+def sim_run_tags(rid: str) -> list:
+    """Tags of a recording's ``sim_runs/<tag>/`` replayed-simulator data (e.g. baseline / aligned / single).
+
+    Old recordings keep their simulator data at the recording root (no ``sim_runs/``), so this returns [] there.
+    """
+    d = os.path.join(rec_dir(rid), "sim_runs")
+    if not os.path.isdir(d):
+        return []
+    return sorted((n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n))), reverse=True)
+
+
 def read_meta(rid: str) -> Optional[dict]:
     try:
         with open(os.path.join(rec_dir(rid), "meta.json")) as f:
@@ -258,7 +272,8 @@ def list_recordings() -> list:
         files = [f for f in os.listdir(d) if f.endswith(".bin")]
         meta["size"] = sum(os.path.getsize(os.path.join(d, f)) for f in files)
         meta["has_real"] = any(f.startswith("real__") for f in files)
-        meta["has_sim"] = any(f.startswith("sim__") for f in files)
+        meta["has_sim"] = any(f.startswith("sim__") for f in files) or bool(sim_run_tags(rid))
+        meta["sim_runs"] = sim_run_tags(rid)
         meta["has_analysis"] = os.path.isfile(os.path.join(d, "analysis.json"))
         meta["has_arm"] = os.path.isfile(os.path.join(d, "arm_excite.json"))  # an arm excitation that ran
         out.append(meta)

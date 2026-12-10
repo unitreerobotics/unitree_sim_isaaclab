@@ -131,3 +131,4 @@ def create_dds_objects_replay(args_cli,env):
 
     dds_manager.start_publishing(publish_names)
     dds_manager.start_subscribing(subscribe_names)
+    return dds_manager

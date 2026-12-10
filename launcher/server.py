@@ -369,10 +369,11 @@ def calib_sim_start(request, body):
         if st["task"] == task["id"]:
             return {"sim": st, "task": task["id"], "lift": None, "already": True}
         raise RuntimeError(f"仿真正在运行 {st['task']}，请先停止")
-    lift = None
-    real = ((S.link.snapshot or {}).get("sides") or {}).get("real") or {} if S.link.connected else {}
-    if (real.get("base") or {}).get("height") is not None:
-        lift = float(real["base"]["height"])
+    lift = body.get("calib_lift")  # explicit (align_optimize passes the real robot's recorded lift height)
+    if lift is None:
+        real = ((S.link.snapshot or {}).get("sides") or {}).get("real") or {} if S.link.connected else {}
+        if (real.get("base") or {}).get("height") is not None:
+            lift = float(real["base"]["height"])
     opts = {k: v for k, v in (load_settings().get("launch") or {}).items()
             if k not in ("file_path", "generate_data_dir", "rerun_log", "modify_light", "modify_camera", "extra_args")}
     opts.update(mode="teleop", cameras=[], calib_lift=lift)
@@ -568,6 +569,83 @@ async def _replay_when_ready(rid: str, reset: bool, speed: float):
 
 
 @api
+def calib_replay_both(request, body):
+    """两次回放到仿真：baseline（UNITREE_SIM_ALIGN=0，理想响应）和 aligned（当前 robots/sysid 参数），各存到
+    sim_runs/baseline、sim_runs/aligned（阶段 0 的对齐前后数字）。不需要真机，但要仿真能启动。"""
+    rid = body["id"]
+    meta = read_meta(rid)
+    if meta is None:
+        raise KeyError("录制不存在")
+    cfg = S.link.config or {}
+    if not S.link.connected or cfg.get("robot") != meta["robot"]:
+        raise RuntimeError(f"请先连接 {P.get_robot(meta['robot'])['label']}")
+    speed = float(body.get("speed", 1.0))
+    fut = asyncio.run_coroutine_threadsafe(_replay_both(rid, speed), LOOP)
+
+    def _report(f):  # nobody awaits the future: a failure would otherwise vanish silently
+        e = f.exception()
+        print(f"[calib] replay_both {rid}: " + (f"失败 {e}" if e else f"完成 {f.result()}"), flush=True)
+
+    fut.add_done_callback(_report)
+    return {"replaying_both": rid, "tags": ["baseline", "aligned"]}
+
+
+async def _wait_until(pred, timeout: float, what: str):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return
+        await asyncio.sleep(1.0)
+    raise RuntimeError(f"超时：{what}")
+
+
+def _sim_ready() -> bool:
+    sim = ((S.link.snapshot or {}).get("sides") or {}).get("sim") or {}
+    return bool(sim.get("task") and sim.get("lowstate"))
+
+
+def _replay_done(since: int) -> dict | None:
+    return next((e for e in S.link.events_since(since) if e.get("event") == "replay_done"), None)
+
+
+async def _replay_both(rid: str, speed: float):
+    """baseline then aligned, each into ``sim_runs/<tag>/``; the simulator is restarted between them (sim_align)."""
+    meta = read_meta(rid)
+    robot, ee = meta["robot"], meta.get("end_effector")
+    task = catalog.calib_task(robot, ee)
+    if task is None:
+        raise RuntimeError(f"没有 {robot} 的校准空场景任务（tasks/calib_tasks）")
+    lift = None  # the real robot's measured lift height at excitation time (arm_excite.json), else default
+    try:
+        with open(os.path.join(rec_dir(rid), "arm_excite.json")) as f:
+            lift = (json.load(f).get("lift") or {}).get("real")
+    except (OSError, ValueError):
+        pass
+    results = {}
+    try:
+        for tag, sim_align in (("baseline", "off"), ("aligned", "on")):
+            if S.sim.status()["running"]:
+                S.sim.stop()
+                await _wait_until(lambda: not S.sim.status()["running"], 180, f"{tag}：停止旧仿真")
+            opts = {k: v for k, v in (load_settings().get("launch") or {}).items()
+                    if k not in ("file_path", "generate_data_dir", "rerun_log", "modify_light", "modify_camera", "extra_args")}
+            opts.update(mode="teleop", cameras=[], sim_align=sim_align, calib_lift=lift)
+            S.sim.start(task["id"], opts, remember=False)
+            await _wait_until(_sim_ready, 600, f"{tag}：等待仿真就绪")
+            since = S.link.last_seq()
+            S.link.call("replay", dir=rec_dir(rid), tag=tag, reset=True, speed=speed)
+            await _wait_until(lambda: _replay_done(since) is not None, 900, f"{tag}：回放")
+            done = _replay_done(since)
+            if done.get("error") or done.get("stopped"):
+                raise RuntimeError(f"{tag}：回放未完成（{done.get('error') or '被停止'}）")
+            results[tag] = "ok"
+    finally:
+        if S.sim.status()["running"]:
+            S.sim.stop()
+    return results
+
+
+@api
 def calib_analyze(request, body):
     return calib.analyze(body["id"])
 
@@ -695,6 +773,7 @@ def make_app(token: str | None = None, base_url: str = BASE_URL) -> web.Applicat
     r.add_get("/api/calib/recordings", calib_recordings)
     r.add_delete("/api/calib/recordings/{id}", calib_delete)
     r.add_post("/api/calib/replay", calib_replay)
+    r.add_post("/api/calib/replay_both", calib_replay_both)
     r.add_post("/api/calib/analyze", calib_analyze)
     r.add_get("/api/calib/analysis/{id}", calib_analysis)
     r.add_post("/api/calib/apply", calib_apply)

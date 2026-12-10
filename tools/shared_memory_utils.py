@@ -64,6 +64,7 @@ class MultiImageWriter:
 
         # 为每个图像维护独立的共享内存
         self.shms = {}  # image_name -> SharedMemory
+        self._owned = set()  # names of the segments created by this writer (unlinked on close)
         print(f"[MultiImageWriter] Initialized with separate SHM per image")
 
     def set_options(self, *, enable_jpeg: Optional[bool] = None, jpeg_quality: Optional[int] = None, skip_cvtcolor: Optional[bool] = None):
@@ -104,6 +105,7 @@ class MultiImageWriter:
                     except FileNotFoundError:
                         # 如果不存在，创建新的共享内存
                         self.shms[shm_name] = shared_memory.SharedMemory(create=True, size=SHM_SIZE_PER_IMAGE, name=shm_name)
+                        self._owned.add(shm_name)
 
                 shm = self.shms[shm_name]
 
@@ -171,14 +173,41 @@ class MultiImageWriter:
         return success_count > 0
 
     def close(self):
-        """Close all shared memories"""
-        for shm_name, shm in self.shms.items():
+        """Close the segments and unlink the ones this writer created. Idempotent; retries failures.
+
+        The image reader / image server attach to the segments by name, so only the creating writer may
+        unlink them; a segment that was already there belongs to another process and is only closed. A
+        segment whose close or unlink failed stays in ``self.shms`` so a later close() retries it, and it
+        never keeps the other segments from being released.
+        """
+        for shm_name in list(self.shms):
+            shm = self.shms[shm_name]
+            ok = True
             try:
                 shm.close()
-                print(f"[MultiImageWriter] Shared memory closed: {shm_name}")
             except Exception as e:
+                ok = False
                 print(f"[MultiImageWriter] Error closing {shm_name}: {e}")
-        self.shms.clear()
+            if shm_name in self._owned:
+                try:
+                    shm.unlink()
+                except FileNotFoundError:
+                    self._owned.discard(shm_name)
+                except Exception as e:
+                    ok = False
+                    print(f"[MultiImageWriter] Error unlinking {shm_name}: {e}")
+                else:
+                    self._owned.discard(shm_name)
+            if ok:
+                self.shms.pop(shm_name, None)
+                print(f"[MultiImageWriter] Shared memory closed: {shm_name}")
+
+    def __del__(self):
+        """Best-effort cleanup at interpreter exit (the explicit close() in the shutdown path is the normal one)."""
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 class MultiImageReader:
@@ -389,8 +418,8 @@ class MultiImageReader:
             return None
 
     def close(self):
-        """Close all shared memories"""
-        for shm_name, shm in self.shms.items():
+        """Close all shared memories (attached ones: never unlink them, they belong to the writer)"""
+        for shm_name, shm in list(self.shms.items()):
             try:
                 shm.close()
                 print(f"[MultiImageReader] Shared memory closed: {shm_name}")
@@ -399,6 +428,14 @@ class MultiImageReader:
         self.shms.clear()
         self.buffer.clear()
         self.last_timestamps.clear()
+
+    def __del__(self):
+        """Close at interpreter exit: close() also unregisters the attached names from the resource tracker,
+        which would otherwise unlink the writer's segments when this process exits."""
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 # backward compatible class (single image)

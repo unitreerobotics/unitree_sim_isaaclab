@@ -428,23 +428,19 @@ from tools.get_stiffness import get_robot_stiffness_from_env
 from tools.get_reward import get_step_reward_value,get_current_rewards
 
 def setup_signal_handlers(controller,dds_manager=None,image_server=None):
-    """set signal handlers"""
+    """set signal handlers
+
+    The handler only asks the controller to stop; the main loop then leaves and main()'s finally releases the
+    DDS channels / shared memory, the image server and the environment. Destroying them here would run at an
+    arbitrary point of a control step and of the DDS publish loop, which could then publish into resources
+    that are already closed. dds_manager / image_server stay in the signature for the existing call sites.
+    """
     def signal_handler(signum, frame):
         print(f"\nreceived signal {signum}, stopping controller...")
         try:
             controller.stop()
         except Exception as e:
             print(f"Failed to stop controller: {e}")
-        try:
-            if dds_manager is not None:
-                dds_manager.stop_all_communication()
-        except Exception as e:
-            print(f"Failed to stop DDS: {e}")
-        try:
-            if image_server is not None:
-                image_server.stop()
-        except Exception as e:
-            print(f"Failed to stop image server: {e}")
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
@@ -653,6 +649,9 @@ def main(env_cfg):
 
     # create controller
 
+    # the finalization below releases both; replay mode creates neither, so they must exist as names
+    image_server = None
+    dds_manager = None
     if not args_cli.replay_data:
         print("========= create image server =========")
         try:
@@ -678,7 +677,7 @@ def main(env_cfg):
     else:
         print("========= create dds =========")
         try:
-            create_dds_objects_replay(args_cli,env)
+            dds_manager = create_dds_objects_replay(args_cli,env)
         except Exception as e:
             print(f"Failed to create dds: {e}")
             return
@@ -903,8 +902,14 @@ def main(env_cfg):
         print("\nclean up resources...")
         if sim_api is not None:
             sim_api.stop()
-        controller.cleanup()
-        image_server.stop()
+        controller.cleanup()  # stops the action provider and releases the DDS objects / shared memory it owns
+        if dds_manager is not None:
+            dds_manager.stop_all_communication()  # join the publish loop, then close channels and shared memory
+        if image_server is not None:
+            image_server.stop()
+        cam_state = sys.modules.get("tasks.common_observations.camera_state")
+        if cam_state is not None:
+            cam_state.multi_image_writer.close()  # unlink the image segments this process created
         env.close()
         print("cleanup completed")
     # profiler.disable()

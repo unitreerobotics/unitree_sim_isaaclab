@@ -43,6 +43,8 @@ class SharedMemoryManager:
         """
         try:
             with self.lock:
+                if self.shm is None:
+                    return False
                 json_str = json.dumps(data)
                 json_bytes = json_str.encode('utf-8')
                 
@@ -71,6 +73,8 @@ class SharedMemoryManager:
         """
         try:
             with self.lock:
+                if self.shm is None:
+                    return None
                 # read timestamp and data length
                 timestamp = int.from_bytes(self.shm.buf[0:4], 'little')
                 data_len = int.from_bytes(self.shm.buf[4:8], 'little')
@@ -92,16 +96,47 @@ class SharedMemoryManager:
         """Get shared memory name"""
         return self.shm_name
     
-    def cleanup(self):
-        """Clean up shared memory"""
-        if hasattr(self, 'shm') and self.shm:
-            self.shm.close()
+    def close(self):
+        """Close the segment and unlink it if this instance created it. Idempotent.
+
+        Only an owned (created here) segment is unlinked: an attached one belongs to the process that created
+        it, and unlinking it here would remove the name while that process still writes. A failed close / unlink
+        keeps the handle so that a later call retries it; a close error here never hides other resources.
+        """
+        with self.lock:
+            shm = self.shm
+            if shm is None:
+                return
+            ok = True
+            try:
+                shm.close()
+            except Exception as e:
+                ok = False
+                print(f"[SharedMemoryManager] Error closing shared memory '{self.shm_name}': {e}")
             if self.created:
                 try:
-                    self.shm.unlink()
-                except:
-                    pass
-    
+                    shm.unlink()
+                except FileNotFoundError:
+                    self.created = False
+                except Exception as e:
+                    ok = False
+                    print(f"[SharedMemoryManager] Error unlinking shared memory '{self.shm_name}': {e}")
+                else:
+                    self.created = False
+            if ok:
+                self.shm = None
+
+    def cleanup(self):
+        """Clean up shared memory"""
+        self.close()
+
     def __del__(self):
-        """Destructor"""
-        self.cleanup()
+        """Destructor: best effort, and never wait long on a lock a stopped thread may still hold at exit."""
+        try:
+            if self.lock.acquire(timeout=0.2):
+                try:
+                    self.close()
+                finally:
+                    self.lock.release()
+        except Exception:
+            pass
