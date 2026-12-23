@@ -12,7 +12,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
-from robots.robot_assets import robot_spawn_cfg
+from robots.robot_assets import dex1_actuator, robot_spawn_cfg
 
 project_root = os.environ.get("PROJECT_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -105,6 +105,7 @@ def _g1d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
     return ArticulationCfg(
         spawn=robot_spawn_cfg(
             asset,
+            couple_dex1_jaws=asset == G1D_DEX1_ASSET,
             fix_base=False,  # floating base, moved kinematically by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
@@ -141,16 +142,7 @@ def _g1d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
 G1D_CFG_WITH_DEX1 = _g1d_cfg(
     G1D_DEX1_ASSET,
     G1D_DEX1_JOINT_POS,
-    {
-        "grippers": ImplicitActuatorCfg(
-            joint_names_expr=[".*_dex1_finger_joint_.*"],
-            stiffness=800.0,
-            damping=10.0,
-            # the finger links are very light (8 g, ~1e-7 kg m^2): armature keeps contacts pressed by the
-            # arm / lift (e.g. hands on the table) from blowing up the solver
-            armature=0.05,
-        ),
-    },
+    {"grippers": dex1_actuator()},
 )
 
 # G1-D with Dex3 hands (asset: assets/urdf/g1_d_description/g1_d_dex3_1.urdf); hand gains as on the G1 Dex3

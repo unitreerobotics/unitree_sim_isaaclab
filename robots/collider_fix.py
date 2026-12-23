@@ -303,8 +303,22 @@ def _disable_collider(stage, prim):
     UsdPhysics.CollisionAPI(stage.GetPrimAtPath(path)).CreateCollisionEnabledAttr(False)
 
 
+def _dex1_pad(body_name, pieces):
+    """Separate the flat working face from the backing hull on the 41 mm travel Dex1."""
+    if not re.fullmatch(r"(left|right)_dex1_finger_link_[12]", body_name):
+        return None
+    sign = 1 if body_name.endswith("_1") else -1
+    for vertices, _ in pieces:
+        local = vertices * [1, sign, sign]
+        if (np.allclose(local.min(0), [0.0247, -0.0323, -0.0257], atol=[0.001, 0.0025, 0.001])
+                and np.allclose(local.max(0), [0.0802, -0.0235, 0.0043], atol=0.001)):
+            vertices[:, 1] = sign * np.minimum(local[:, 1], -0.028)
+            return (0.05265, -sign * 0.026458, -sign * 0.010658), (0.0495, 0.003084, 0.0268)
+    return None
+
+
 def _author_pieces(stage, body, name: str, pieces: list, source_prim):
-    from pxr import Sdf, UsdGeom, UsdPhysics, UsdShade, Vt
+    from pxr import Gf, Sdf, UsdGeom, UsdPhysics, UsdShade, Vt
 
     scope_path = body.GetPath().AppendChild(SCOPE)
     if not stage.GetPrimAtPath(scope_path):
@@ -312,22 +326,32 @@ def _author_pieces(stage, body, name: str, pieces: list, source_prim):
     material, _ = UsdShade.MaterialBindingAPI(source_prim).ComputeBoundMaterial("physics")
     extra = [(a.GetName(), a.GetTypeName(), a.Get()) for a in source_prim.GetAttributes()
              if a.GetName().startswith("physxCollision:") and a.HasAuthoredValue()]
-    for i, (v, f) in enumerate(pieces):
-        mesh = UsdGeom.Mesh.Define(stage, scope_path.AppendChild(f"{name}_{i:02d}"))
-        mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(v, np.float32)))
-        mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(f), 3, np.int32)))
-        mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(np.asarray(f, np.int32).reshape(-1)))
-        mesh.CreateSubdivisionSchemeAttr("none")
-        mesh.CreatePurposeAttr(UsdGeom.Tokens.guide)  # not rendered (as the importer's collision meshes)
-        prim = mesh.GetPrim()
+    def collision(shape):
+        shape.CreatePurposeAttr(UsdGeom.Tokens.guide)
+        prim = shape.GetPrim()
         UsdPhysics.CollisionAPI.Apply(prim)
-        UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("convexHull")
         if material:
             UsdShade.MaterialBindingAPI.Apply(prim).Bind(material, UsdShade.Tokens.weakerThanDescendants, "physics")
         if extra:
             prim.AddAppliedSchema("PhysxCollisionAPI")
             for aname, atype, value in extra:
                 prim.CreateAttribute(aname, atype if isinstance(atype, Sdf.ValueTypeName) else Sdf.ValueTypeNames.Float).Set(value)
+
+    pad = _dex1_pad(body.GetName(), pieces)
+    if pad:
+        cube = UsdGeom.Cube.Define(stage, scope_path.AppendChild("dex1_pad"))
+        cube.CreateSizeAttr(1.0)
+        cube.AddTranslateOp().Set(Gf.Vec3d(*pad[0]))
+        cube.AddScaleOp().Set(Gf.Vec3f(*pad[1]))
+        collision(cube)
+    for i, (v, f) in enumerate(pieces):
+        mesh = UsdGeom.Mesh.Define(stage, scope_path.AppendChild(f"{name}_{i:02d}"))
+        mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(v, np.float32)))
+        mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(f), 3, np.int32)))
+        mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(np.asarray(f, np.int32).reshape(-1)))
+        mesh.CreateSubdivisionSchemeAttr("none")
+        collision(mesh)
+        UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
 
 
 def fix_end_effector_colliders(robot_prim, links: str | None = None, cache_dir: str | None = None, log=print, **options) -> dict:

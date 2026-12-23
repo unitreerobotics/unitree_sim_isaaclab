@@ -133,8 +133,7 @@ def get_robot_gipper_joint_states(
         vel_buf.copy_(torch.gather(joint_vel, 1, idx_batch))
         torque_buf.copy_(torch.gather(joint_torque, 1, idx_batch))
 
-    # one motor moves both fingers of a Dex1: report the mean of the two finger joints (one finger alone reads a wrong
-    # opening when the object is off centre and pushes that finger back; see g1d_state._gather_dex1)
+    # Keep the DDS convention: mean jaw travel, velocity and drive effort, not pad contact force.
     if "partner_idx" not in _obs_cache or _obs_cache.get("partner_dev") != device:
         names = list(env.scene["robot"].data.joint_names)
         partner = []

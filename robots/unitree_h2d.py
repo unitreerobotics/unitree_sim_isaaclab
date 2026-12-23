@@ -29,7 +29,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
-from robots.robot_assets import robot_spawn_cfg
+from robots.robot_assets import dex1_actuator, robot_spawn_cfg
 from robots.sysid.h2d import H2D_SYSID  # noqa: F401  (re-exported)
 
 project_root = os.environ.get("PROJECT_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,6 +71,7 @@ def _h2d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
     return ArticulationCfg(
         spawn=robot_spawn_cfg(
             asset,
+            couple_dex1_jaws=asset == H2D_DEX1_ASSET,
             fix_base=False,  # floating base, held / moved by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
@@ -132,7 +133,5 @@ def _h2d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articula
 H2D_CFG_WITH_DEX1 = _h2d_cfg(
     H2D_DEX1_ASSET,
     {".*_dex1_finger_joint_.*": H2D_DEX1_FINGER_OPEN},
-    # armature: the finger links are light (87 g); keeps contacts pressed by the arm / lift (e.g. hands on the table)
-    # from blowing up the solver
-    {"grippers": ImplicitActuatorCfg(joint_names_expr=[".*_dex1_finger_joint_.*"], stiffness=800.0, damping=10.0, armature=0.05)},
+    {"grippers": dex1_actuator()},
 )

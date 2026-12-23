@@ -26,7 +26,7 @@ from isaaclab.assets.articulation import ArticulationCfg
 from robots.dex2_5_hand import DEX2_5_ARMATURE, DEX2_5_DAMPING, DEX2_5_JOINT_EXPR, DEX2_5_STIFFNESS
 from robots.linkerhand_o6 import O6_ARMATURE, O6_DAMPING, O6_OPEN_POSE, O6_STIFFNESS, o6_all_joints, o6_joint_expr
 from robots.r17a_urdf import R17A_ARMS, R17A_HOME, R17A_TCP, r17a_asset, r17a_arm_joints  # noqa: F401
-from robots.robot_assets import robot_spawn_cfg
+from robots.robot_assets import dex1_actuator, robot_spawn_cfg
 
 R17A_ASSET = {hand: r17a_asset(hand) for hand in R17A_ARMS}
 R17A_DEX1_FINGER_OPEN = 0.041
@@ -53,6 +53,7 @@ def _r17a_cfg(hand: str, hand_joint_pos: dict, hand_actuators: dict, convert_mim
     return ArticulationCfg(
         spawn=robot_spawn_cfg(
             R17A_ASSET[hand],
+            couple_dex1_jaws=hand == "dex1",
             fix_base=True,  # mount_link is fixed to the world (table / column)
             convert_mimic_joints=convert_mimic,
             activate_contact_sensors=True,
@@ -73,7 +74,7 @@ def _r17a_cfg(hand: str, hand_joint_pos: dict, hand_actuators: dict, convert_mim
 R17A_CFG_DEX1 = _r17a_cfg(
     "dex1",
     {"left_dex1_finger_joint_.*": R17A_DEX1_FINGER_OPEN},
-    {"grippers": ImplicitActuatorCfg(joint_names_expr=["left_dex1_finger_joint_.*"], stiffness=800.0, damping=10.0, armature=0.05)},
+    {"grippers": dex1_actuator()},
 )
 R17A_CFG_DEX2_5 = _r17a_cfg(
     "dex2_5",

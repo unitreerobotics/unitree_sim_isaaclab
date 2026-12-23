@@ -93,7 +93,7 @@ parser.add_argument("--skip_cvtcolor", action="store_true", default=False, help=
 parser.add_argument("--camera_jpeg", action="store_true", default=True, help="enable JPEG compression for camera frames")
 parser.add_argument("--camera_jpeg_quality", type=int, default=85, help="JPEG quality (1-100)")
 
-parser.add_argument("--physx_substeps", type=int, default=None, help="physx substeps per step")
+parser.add_argument("--physx_substeps", type=int, default=None, help="PhysX subdivisions (default: 2 for CUDA G1-D/R1-A7-D/R1-7A Dex1 at 5 ms, otherwise 1)")
 parser.add_argument("--camera_include", type=str, default="front_camera,front_right_camera,left_wrist_camera,right_wrist_camera", help="comma-separated camera names to enable")
 parser.add_argument("--camera_exclude", type=str, default="world_camera", help="comma-separated camera names to disable")
 
@@ -287,8 +287,13 @@ def _create_env_cfg():
 
     # PhysX 6 no longer exposes a scene-level substeps field. Preserve the
     # control period by reducing the physics dt and increasing decimation.
-    if args_cli.physx_substeps is not None:
-        substeps = max(1, int(args_cli.physx_substeps))
+    substeps = args_cli.physx_substeps
+    if (substeps is None and args_cli.physics_dt is None and env_cfg.sim.dt == 0.005
+            and str(args_cli.device).startswith("cuda")
+            and any(key in args_cli.task for key in ("-G1D-Dex1-", "-R1A7D-Dex1-", "-R17A-Dex1-"))):
+        substeps = 2
+    if substeps is not None:
+        substeps = max(1, int(substeps))
         env_cfg.sim.dt /= substeps
         env_cfg.decimation *= substeps
         env_cfg.sim.render_interval *= substeps

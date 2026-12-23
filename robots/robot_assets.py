@@ -97,7 +97,45 @@ def _override_link_colors(root, link_colors: dict[str, tuple] | None) -> None:
             ET.SubElement(mat, "color", {"rgba": " ".join(f"{float(c):g}" for c in rgba)})
 
 
-def normalize_urdf(urdf_path: str, cache_dir: str | None = None, link_colors: dict[str, tuple] | None = None) -> str:
+def _couple_dex1_urdf_jaws(root) -> None:
+    joints = {joint.get("name"): joint for joint in root.findall("joint")}
+    coupled = 0
+    for side in ("left", "right"):
+        leader = f"{side}_dex1_finger_joint_1"
+        follower = f"{side}_dex1_finger_joint_2"
+        if leader not in joints and follower not in joints:
+            continue
+        if any(name not in joints or joints[name].get("type") != "prismatic" for name in (leader, follower)):
+            raise ValueError(f"Expected two prismatic Dex1 jaw joints for {side}")
+        mimic = joints[follower].find("mimic")
+        if mimic is None:
+            mimic = ET.SubElement(joints[follower], "mimic")
+        mimic.attrib.update(joint=leader, multiplier="1", offset="0")
+        coupled += 1
+    if not coupled:
+        raise ValueError("No Dex1 jaw pairs found in URDF")
+
+
+def dex1_actuator(stiffness=800.0, damping=10.0, effort=20.0, *, legacy_usd=False):
+    """The single drive supplies the combined effort of the two mechanically coupled jaws."""
+    from isaaclab.actuators import ImplicitActuatorCfg
+
+    leader, follower = (".*_hand_Joint1_1", ".*_hand_Joint2_1") if legacy_usd else (
+        ".*_dex1_finger_joint_1", ".*_dex1_finger_joint_2"
+    )
+    return ImplicitActuatorCfg(
+        joint_names_expr=[leader, follower],
+        stiffness={leader: 2 * stiffness, follower: 0.0},
+        damping={leader: 2 * damping, follower: 0.0},
+        joint_effort_limit={leader: 2 * effort, follower: 0.0},
+        armature=None if legacy_usd else 0.05,
+    )
+
+
+def normalize_urdf(
+    urdf_path: str, cache_dir: str | None = None, link_colors: dict[str, tuple] | None = None,
+    *, couple_dex1_jaws: bool = False,
+) -> str:
     """Write a copy of ``urdf_path`` with absolute, existing mesh paths (and optional link color
     overrides, ``{link-name regex: (r, g, b, a)}``) and return its path."""
     urdf_path = os.path.abspath(urdf_path)
@@ -111,6 +149,8 @@ def normalize_urdf(urdf_path: str, cache_dir: str | None = None, link_colors: di
             by_name.setdefault(f.lower(), os.path.join(root, f))
 
     tree = ET.parse(urdf_path)
+    if couple_dex1_jaws:
+        _couple_dex1_urdf_jaws(tree.getroot())
     for mesh in tree.getroot().iter("mesh"):
         mesh.set("filename", _resolve_mesh(mesh.get("filename", ""), urdf_dir, by_name))
     _override_link_colors(tree.getroot(), link_colors)
@@ -128,6 +168,7 @@ def normalize_urdf(urdf_path: str, cache_dir: str | None = None, link_colors: di
 
 # ------------------------------------------------------------------ end-effector colliders (robots/collider_fix.py)
 _COLLIDER_FIX_OPTIONS: dict[str, dict] = {}  # asset file -> {"enabled", "links", ...} (defaults when absent)
+_DEX1_USD_ASSETS: set[str] = set()
 
 
 def _asset_file(cfg) -> str:
@@ -161,6 +202,20 @@ def _matching_prims(stage, expr: str) -> list:
     return level
 
 
+def _couple_dex1_usd_jaws(prim):
+    """Author the same 1:1 constraint as the Dex1 URDFs on legacy G1 USD assets."""
+    import newton_usd_schemas  # noqa: F401 (register the USD schema)
+    from pxr import Usd, UsdPhysics
+
+    joints = {joint.GetName(): joint for joint in Usd.PrimRange(prim) if joint.IsA(UsdPhysics.PrismaticJoint)}
+    for side in ("left", "right"):
+        leader = joints[f"{side}_hand_Joint1_1"]
+        follower = joints[f"{side}_hand_Joint2_1"]
+        if not follower.ApplyAPI("NewtonMimicAPI"):
+            raise RuntimeError(f"Could not couple Dex1 joint {follower.GetPath()}")
+        follower.CreateRelationship("newton:mimicJoint").SetTargets([leader.GetPath()])
+
+
 def spawn_robot_asset(prim_path, cfg, translation=None, orientation=None, **kwargs):
     """Spawn function of the robot configs: Isaac Lab's USD / URDF spawner, then the end-effector collider fix on
     every spawned copy (before the physics starts). A failure of the fix never stops the start (the hulls stay)."""
@@ -172,6 +227,9 @@ def spawn_robot_asset(prim_path, cfg, translation=None, orientation=None, **kwar
         prim = plain(prim_path, cfg, translation, orientation, **kwargs)
     finally:
         cfg.func = mine
+    if _asset_file(cfg) in _DEX1_USD_ASSETS:
+        for copy in _matching_prims(prim.GetStage(), str(prim_path)) or [prim]:
+            _couple_dex1_usd_jaws(copy)
     opts = dict(_COLLIDER_FIX_OPTIONS.get(_asset_file(cfg), {}))
     try:
         from robots import collider_fix
@@ -208,6 +266,7 @@ def robot_spawn_cfg(
     force_usd_conversion: bool = False,
     link_colors: dict[str, tuple] | None = None,
     convert_mimic_joints: bool = False,
+    couple_dex1_jaws: bool = False,
     collider_fix: bool = True,
     collider_fix_links: str | None = None,
 ):
@@ -223,6 +282,7 @@ def robot_spawn_cfg(
         link_colors: URDF only - ``{link-name regex: (r, g, b, a)}`` visual color overrides (sRGB).
         convert_mimic_joints: URDF only - import ``<mimic>`` joints as normal joints (the coupling is then applied
             by the controller, e.g. the LinkerHand finger joints of robots/unitree_r17a.py).
+        couple_dex1_jaws: constrain the two Dex1 jaws to equal travel in the physics solver.
         collider_fix: replace the unfaithful convex-hull colliders of the end effectors by convex pieces after
             spawning (robots/collider_fix.py; USD and URDF assets alike).
         collider_fix_links: regex on link names for that fix (default: the end effectors are detected from the
@@ -236,11 +296,14 @@ def robot_spawn_cfg(
     suffix = os.path.splitext(asset_path)[1].lower()
     fix = lambda cfg: install_collider_fix(cfg, enabled=collider_fix, links=collider_fix_links)  # noqa: E731
     if suffix in USD_SUFFIXES:
-        return fix(sim_utils.UsdFileCfg(usd_path=asset_path, **common))
+        cfg = sim_utils.UsdFileCfg(usd_path=asset_path, **common)
+        if couple_dex1_jaws:
+            _DEX1_USD_ASSETS.add(_asset_file(cfg))
+        return fix(cfg)
     if suffix == ".urdf":
         if not os.path.isfile(asset_path):
             raise FileNotFoundError(f"Robot URDF not found: {asset_path}")
-        fixed = normalize_urdf(asset_path, link_colors=link_colors)
+        fixed = normalize_urdf(asset_path, link_colors=link_colors, couple_dex1_jaws=couple_dex1_jaws)
         cache_dir = os.path.dirname(fixed)
         return fix(sim_utils.UrdfFileCfg(
             asset_path=fixed,

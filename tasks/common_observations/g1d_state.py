@@ -150,11 +150,11 @@ def _gather_states(env: ManagerBasedRLEnv, names: list[str], tag: str):
 
 
 def _gather_dex1(env: ManagerBasedRLEnv, names: list[str], tag: str):
-    """As _gather_states for Dex1 grippers given by their first finger joint (``..._finger_joint_1``): position /
-    velocity / effort of the gripper = the MEAN of its two finger joints. The Dex1 has one motor that moves both
-    fingers; here they are two joints with the same target, and an object that is not centred (or a grip at the force
-    limit) pushes one finger back while the other closes further - one finger alone then reports a wrong opening
-    (a 71 mm object read as 82 mm = fully open, 2026-11-27). The mean is the motor: opening = 2 x mean travel."""
+    """Report mean jaw travel, velocity and drive effort to preserve the Dex1 DDS convention.
+
+    The first jaw drive supplies the work for both coupled jaws, so half its effort is the equivalent
+    per-jaw drive effort under symmetric loading. This is not a measurement of pad contact force.
+    """
     st, p1, v1, t1 = _gather_states(env, names, tag)
     partners = [n.replace("finger_joint_1", "finger_joint_2") for n in names]
     if not (set(partners) <= set(env.scene["robot"].data.joint_names)) or partners == list(names):

@@ -42,6 +42,7 @@ python sim_main.py --device cpu --task Isaac-Move-Cylinder-G129-Dex1-Wholebody -
 - `--no_render`：不启动 Sim 窗口并开启 WebRTC 视频流（Docker / 无显示器服务器上使用），可以用 [Isaac Sim WebRTC Streaming Client](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/manual_livestream_clients.html) 查看画面。
 - `--device cpu`：物理仿真运行在 CPU 上（遥操作任务推荐）。
 - `--render_fps`（默认 30）：相机和视窗的渲染频率（按仿真时间计），控制循环仍按 `--step_hz` 运行。调高画面更流畅，但仿真会变慢。
+- `--physx_substeps`：细分物理步，不改变控制周期。G1-D、R1-A7-D 和 R1-7A 的 Dex1 任务在 CUDA 上默认把 `5 ms` 细分为两个 `2.5 ms` 子步；CPU 和其他任务默认不变。用 `--physx_substeps 1` 恢复原步长，或用 `--physics_dt` 显式指定步长。
 - `--render_sync`：每次渲染都等待 GPU 完成（图像严格同步，但更慢）。默认不等待，图像最多晚一帧。
 - `--image_server_in_process`：图像服务和仿真跑在同一进程（旧行为；默认在独立进程中运行）。
 - `--view_camera`（`auto` | `world` | `follow` | `none`）：启动时视窗使用的相机。`world` 为固定的整体视角 `/World/PerspectiveCamera`；`follow` 为紧贴机器人头部后上方的跟随相机 `/World/FollowCamera`（跟随位置和朝向；机器人与相机之间有墙或物体时，相机会移到障碍物前方并抬高，从头顶往前看）；`auto` 时可移动机器人（G1-D、R1-A7-D、`Wholebody` 任务）用 `follow`，其余用 `world`。两个视角都可以随时在视窗的相机菜单里切换；它们是普通 USD 相机，不被查看时不产生渲染开销。

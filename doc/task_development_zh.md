@@ -4,6 +4,8 @@
 
 项目代码结构，以及手动添加新任务的步骤。不写代码、从场景 USD 创建任务请用仿真启动器的[创建任务](launcher/create_task_zh.md)。
 
+Dex1 双指由一个电机驱动。新任务应复用 `robots/robot_assets.py` 的 `couple_dex1_jaws=True` 和 `dex1_actuator()`：在物理层约束两指行程相等，只驱动第一指。两指的运动轴方向相反，耦合系数仍为 `+1`。保留两指关节名及 DDS 开口反馈；DDS 力矩估计不是指垫接触力。
+
 
 ## 1. 代码结构
 

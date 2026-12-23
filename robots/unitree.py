@@ -6,6 +6,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import ActuatorNetMLPCfg, DCMotorCfg, ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
+from robots.robot_assets import dex1_actuator, robot_spawn_cfg
 import os
 project_root = os.environ.get("PROJECT_ROOT")
 G129_CFG_WITH_DEX3_BASE_FIX = ArticulationCfg(
@@ -176,8 +177,9 @@ G129_CFG_WITH_DEX3_BASE_FIX = ArticulationCfg(
 
 
 G129_CFG_WITH_DEX1_BASE_FIX = ArticulationCfg(
-    spawn=sim_utils.UsdFileCfg(
-        usd_path=f"{project_root}/assets/robots/g1-29dof-dex1-base-fix-usd/g1_29dof_with_dex1_base_fix1.usd",
+    spawn=robot_spawn_cfg(
+        f"{project_root}/assets/robots/g1-29dof-dex1-base-fix-usd/g1_29dof_with_dex1_base_fix1.usd",
+        couple_dex1_jaws=True,
         activate_contact_sensors=True,
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
@@ -306,21 +308,7 @@ G129_CFG_WITH_DEX1_BASE_FIX = ArticulationCfg(
              },
             armature=None,
         ),
-        "hands": ImplicitActuatorCfg(
-            joint_names_expr=[
-                "left_hand_Joint1_1",
-                "left_hand_Joint2_1",
-                "right_hand_Joint1_1",
-                "right_hand_Joint2_1",
-            ],
-            effort_limit=None,  # increase the torque limit
-            velocity_limit=None,  # set the velocity limit to 0
-            stiffness=800.0,    # increase the stiffness (kp)
-            damping=3.0,        # increase the damping (kd)
-            # no joint friction: since Isaac Lab 3.0 ``friction`` is a static friction effort [N] (not a
-            # coefficient); 200 N cancelled the whole drive effort and made the gripper crawl
-            armature=None,
-        ),
+        "hands": dex1_actuator(damping=3.0, effort=200.0, legacy_usd=True),
 
     },
 )
@@ -535,8 +523,9 @@ G129_CFG_WITH_INSPIRE_HAND = ArticulationCfg(
 
 
 G129_CFG_WITH_DEX1_WHOLEBODY = ArticulationCfg(
-    spawn=sim_utils.UsdFileCfg(
-        usd_path=f"{project_root}/assets/robots/g1-29dof_wholebody_dex1/g1_29dof_with_dex1_rev_1_0.usd", #f"{project_root}/assets/robots/g1/g1.usd",
+    spawn=robot_spawn_cfg(
+        f"{project_root}/assets/robots/g1-29dof_wholebody_dex1/g1_29dof_with_dex1_rev_1_0.usd",
+        couple_dex1_jaws=True,
         activate_contact_sensors=True,
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
@@ -681,21 +670,7 @@ G129_CFG_WITH_DEX1_WHOLEBODY = ArticulationCfg(
             damping=2.0,
             armature=0.01,
         ),
-        "hands": ImplicitActuatorCfg(
-            joint_names_expr=[
-                "left_hand_Joint1_1",
-                "left_hand_Joint2_1",
-                "right_hand_Joint1_1",
-                "right_hand_Joint2_1",
-            ],
-            effort_limit=None,  # increase the torque limit
-            velocity_limit=None,  # set the velocity limit to 0
-            stiffness=800.0,    # increase the stiffness (kp)
-            damping=3.0,        # increase the damping (kd)
-            # no joint friction: since Isaac Lab 3.0 ``friction`` is a static friction effort [N] (not a
-            # coefficient); 200 N cancelled the whole drive effort and made the gripper crawl
-            armature=None,
-        ),
+        "hands": dex1_actuator(damping=3.0, legacy_usd=True),
     },
 )
 

@@ -5,6 +5,8 @@ English | [中文](task_development_zh.md) · [Back to README](../README.md)
 Code structure of the project and the steps to add a new task by hand. To create a task from a scene USD without writing code, use [Create task](launcher/create_task.md) of the Sim Launcher.
 
 
+The Dex1 has one motor for both jaws. New tasks should reuse `couple_dex1_jaws=True` and `dex1_actuator()` from `robots/robot_assets.py`: the physics solver enforces equal jaw travel and only the first jaw is driven. The jaw axes point in opposite directions, so the coupling coefficient is `+1`. Both joint names and the DDS opening feedback are preserved; DDS effort estimates are not pad contact forces.
+
 ## 1. Code structure
 
 ```

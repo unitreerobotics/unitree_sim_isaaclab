@@ -206,6 +206,16 @@ with launch_simulation(cfg, a):
         lowcmd.q[31] = (1, 0.0, 5.0, 0.0)  # internal: motor q 0 = closed
         run(1.0)
         check(float(q(fj).max()) < 0.003, f"Dex1 closes on lowcmd motor 31 q=0 (fingers {q(fj).tolist()})")
+        action = prov.get_action(env)
+        term = env.action_manager.get_term("joint_pos")
+        follower = J[fj[1]]
+        action[0, follower] = (0.041 - term._offset[0, follower]) / term._scale
+        mismatch = 0.0
+        for _ in range(30):
+            env.step(action)
+            jaws = q(fj)
+            mismatch = max(mismatch, abs(float(jaws[0] - jaws[1])))
+        check(mismatch < 0.001, f"Dex1 follower ignores opposing position target (peak mismatch {mismatch * 1000:.3f} mm)")
         check(abs(lowcmd.state[0][31]) < 0.05 and grip.state is not None and grip.state[0][0] > 0.02,
               f"Dex1 reported on rt/lowstate motor 31 (q {lowcmd.state[0][31]:.2f}) and rt/dex1/left/state (G1 range {grip.state[0][0]:.3f})")
         grip.cmd = {"left_gripper_cmd": {"positions": [convert_to_joint_range(5.4)]}}  # rt/dex1/left/cmd: open

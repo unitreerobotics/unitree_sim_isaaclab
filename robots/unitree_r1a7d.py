@@ -28,7 +28,7 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
 from robots.dex2_5_hand import DEX2_5_ARMATURE, DEX2_5_DAMPING, DEX2_5_JOINT_EXPR, DEX2_5_STIFFNESS
-from robots.robot_assets import robot_spawn_cfg
+from robots.robot_assets import dex1_actuator, robot_spawn_cfg
 from robots.sysid.r1a7d import R1A7D_GEAR_VMAX, R1A7D_MAX_ANGULAR_VEL  # noqa: F401  (re-exported)
 
 project_root = os.environ.get("PROJECT_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +75,7 @@ def _r1a7d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articu
     return ArticulationCfg(
         spawn=robot_spawn_cfg(
             asset,
+            couple_dex1_jaws=asset == R1A7D_DEX1_ASSET,
             fix_base=False,  # floating base, held / moved by the action provider
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
@@ -136,9 +137,7 @@ def _r1a7d_cfg(asset: str, hand_joint_pos: dict, hand_actuators: dict) -> Articu
 R1A7D_CFG_WITH_DEX1 = _r1a7d_cfg(
     R1A7D_DEX1_ASSET,
     {".*_dex1_finger_joint_.*": R1A7D_DEX1_FINGER_OPEN},
-    # armature: the finger links are very light (8 g, ~1e-7 kg m^2); keeps contacts pressed by the arm / lift
-    # (e.g. hands on the table) from blowing up the solver
-    {"grippers": ImplicitActuatorCfg(joint_names_expr=[".*_dex1_finger_joint_.*"], stiffness=800.0, damping=10.0, armature=0.05)},
+    {"grippers": dex1_actuator()},
 )
 
 # Dex2-5 tendon hands: open (0 rad) by default. The joint drive is the simulated torque transmission of
