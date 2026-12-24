@@ -49,20 +49,22 @@ class RerunEpisodeReader:
     def _process_images(self, item_data, data_type, dir_path):
         images = {}
 
-        for key, file_name in item_data.get(data_type, {}).items():
+        for key, file_name in (item_data.get(data_type) or {}).items():
             if file_name:
                 file_path = os.path.join(dir_path, file_name)
                 if os.path.exists(file_path):
-                    image = cv2.imread(file_path)
-                    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                    images[key] = image
+                    if data_type == 'depths' and file_name.lower().endswith('.png'):
+                        images[key] = cv2.imread(file_path, cv2.IMREAD_UNCHANGED)
+                    else:
+                        image = cv2.imread(file_path)
+                        images[key] = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         return images
 
     def _process_audio(self, item_data, data_type, episode_dir):
         audio_data = {}
         dir_path = os.path.join(episode_dir, data_type)
 
-        for key, file_name in item_data.get(data_type, {}).items():
+        for key, file_name in (item_data.get(data_type) or {}).items():
             if file_name:
                 file_path = os.path.join(dir_path, file_name)
                 if os.path.exists(file_path):
