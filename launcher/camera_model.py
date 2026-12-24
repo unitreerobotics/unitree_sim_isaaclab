@@ -167,8 +167,20 @@ def undistort(view: dict, pixels):
 
     pts = np.asarray(pixels, dtype=np.float64).reshape(-1, 2)
     model, coeffs = _model(view)
-    if not any(coeffs) and not any((view.get("distortion") or {}).get(k, 0.0) for k in ("k3", "k4")):
-        return pts
+    if not any(coeffs):
+        if model != "fisheye":
+            return pts
+        # Even without polynomial distortion, fisheye radius is atan(pinhole radius).
+        K = np.asarray(view["K"], dtype=np.float64)
+        focal = np.array([K[0, 0], K[1, 1]])
+        center = K[:2, 2]
+        delta = pts - center
+        theta = np.linalg.norm(delta / focal, axis=1)
+        # Keep the center and rays outside the forward pinhole hemisphere unchanged.
+        valid = (theta > 0) & (theta < np.pi / 2)
+        und = pts.copy()
+        und[valid] = center + delta[valid] * (np.tan(theta[valid]) / theta[valid])[:, None]
+        return und
     und = pts.copy()
     for _ in range(100):  # fixed point: where must the ideal pixel be so that the lens puts it at `pts`?
         err = distort(view, und) - pts
