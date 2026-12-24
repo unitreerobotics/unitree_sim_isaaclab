@@ -66,19 +66,11 @@ def load_robot_data(json_path):
         if not sim_state_json:
             raise ValueError("sim_state is None")
         sim_state_json_list.append(sim_state_json)
-        # sim_state = parse_nested_sim_state(sim_state_json)
-        sim_state_raw = sim_state_json.get("init_state","{}")
-        task_name = sim_state_json.get("task_name","")
-        if task_name=="":
+        parsed = parse_nested_sim_state(sim_state_json)
+        task_name = parsed.get("task_name", "")
+        if not task_name:
             raise ValueError("task_name is None")
-        # 如果 sim_state 是 JSON 字符串则解析
-        if not sim_state_raw:
-            raise ValueError("sim_state_raw is None")
-        if isinstance(sim_state_raw, str):
-            sim_state_dict = json.loads(sim_state_raw)
-        else:
-            sim_state_dict = sim_state_raw
-        sim_state = convert_nested_lists_to_tensor(sim_state_dict)
+        sim_state = convert_nested_lists_to_tensor(parsed["init_state"])
         sim_state_list.append(sim_state)
         sim_task_name_list.append(task_name)
     return robot_action, hand_action, sim_state_list,sim_task_name_list,sim_state_json_list
@@ -105,21 +97,10 @@ def load_robot_data2(json_path):
     if not sim_state:
         raise ValueError("sim_state is None")
     sim_state = parse_nested_sim_state(sim_state)
-    sim_state_raw = sim_state.get("init_state","{}")
-    task_name = sim_state.get("task_name","")
-
-    if task_name=="":
+    task_name = sim_state.get("task_name", "")
+    if not task_name:
         raise ValueError("task_name is None")
-    # 如果 sim_state 是 JSON 字符串则解析
-    if not sim_state_raw:
-        raise ValueError("sim_state_raw is None")
-    if isinstance(sim_state_raw, str):
-        sim_state_dict = json.loads(sim_state_raw)
-    else:
-        sim_state_dict = sim_state_raw
-
-    # 转换 sim_state 所有符合条件的嵌套 list -> tensor
-    sim_state = convert_nested_lists_to_tensor(sim_state_dict)
+    sim_state = convert_nested_lists_to_tensor(sim_state["init_state"])
 
     if not data:
         raise ValueError("data is None")
@@ -150,15 +131,18 @@ def load_robot_data2(json_path):
     return robot_action, hand_action, sim_state,task_name
 
 
-def parse_nested_sim_state(json_str: str):
-    # 第一步：解析外层 JSON
-    outer = json.loads(json_str)
+def parse_nested_sim_state(json_str):
+    """Decode either representation without changing the recorded replay data."""
+    outer = json.loads(json_str) if isinstance(json_str, str) else json_str
+    if not isinstance(outer, dict):
+        raise ValueError("sim_state must be a JSON object")
+    initial = outer.get("init_state")
+    if isinstance(initial, str):
+        initial = json.loads(initial)
+    if not isinstance(initial, dict) or not initial:
+        raise ValueError("init_state must be a non-empty JSON object")
+    return {**outer, "init_state": initial}
 
-    # 第二步：解析内层 JSON（init_state 是字符串）
-    if "init_state" in outer and isinstance(outer["init_state"], str):
-        outer["init_state"] = json.loads(outer["init_state"])
-
-    return outer
 
 def get_file_path(dir):
     root_dir = Path(dir)
