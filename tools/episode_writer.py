@@ -118,15 +118,16 @@ class EpisodeWriter():
     def add_item(self, colors, depths=None, states=None, actions=None, tactiles=None, audios=None,sim_state=None):
         # Increment the item ID
         self.item_id += 1
-        # Create the item data dictionary
+        # The worker replaces media entries with paths. Own the mappings for
+        # this frame without copying the image and audio buffers.
         item_data = {
             'idx': self.item_id,
-            'colors': colors,
-            'depths': depths,
+            'colors': colors.copy() if colors is not None else None,
+            'depths': depths.copy() if depths is not None else None,
             'states': states,
             'actions': actions,
             'tactiles': tactiles,
-            'audios': audios,
+            'audios': audios.copy() if audios is not None else None,
             'sim_state': sim_state,
         }
         # Enqueue the item data
