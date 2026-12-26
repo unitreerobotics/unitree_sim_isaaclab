@@ -41,7 +41,8 @@ class EpisodeWriter():
         self.data_info()
         self.text_desc()
 
-        self.is_available = True  # Indicates whether the class is available for new operations
+        self._available = True
+        self._save_error = None
         # Initialize the queue and worker thread
         self.item_data_queue = Queue(-1)
         self.stop_worker = False
@@ -50,6 +51,16 @@ class EpisodeWriter():
         self.worker_thread.start()
 
         logger_mp.info("==> EpisodeWriter initialized successfully.\n")
+
+    def _check_save_error(self):
+        if self._save_error is not None:
+            raise RuntimeError(f"Failed to save episode to {self.json_path}") from self._save_error
+
+    @property
+    def is_available(self):
+        """Report a failed background save to callers waiting for the next episode."""
+        self._check_save_error()
+        return self._available
 
     def data_info(self, version='1.0.0', date=None, author=None):
         self.info = {
@@ -110,7 +121,7 @@ class EpisodeWriter():
         if self.rerun_log:
             self.online_logger = RerunLogger(prefix="online/", IdxRangeBoundary = 60, memory_limit="300MB")
 
-        self.is_available = False  # After the episode is created, the class is marked as unavailable until the episode is successfully saved
+        self._available = False  # After the episode is created, the class is marked as unavailable until the episode is successfully saved
         logger_mp.info(f"==> New episode created: {self.episode_dir}")
         self.info['sim_state'] = sim_state
         return True  # Return True if the episode is successfully created
@@ -147,7 +158,12 @@ class EpisodeWriter():
         
             # Check if save_episode was triggered
             if self.need_save and self.item_data_queue.empty():
-                self._save_episode()
+                try:
+                    self._save_episode()
+                except Exception as error:
+                    self._save_error = error
+                    self.need_save = False
+                    logger_mp.error(f"Failed to save episode to {self.json_path}: {error}")
 
     def _process_item_data(self, item_data):
         idx = item_data['idx']
@@ -201,10 +217,11 @@ class EpisodeWriter():
         self.data['info'] = self.info
         self.data['text'] = self.text
         self.data['data'] = self.episode_data
+        payload = json.dumps(self.data, indent=4, ensure_ascii=False)
         with open(self.json_path, 'w', encoding='utf-8') as jsonf:
-            jsonf.write(json.dumps(self.data, indent=4, ensure_ascii=False))
+            jsonf.write(payload)
         self.need_save = False     # Reset the save flag
-        self.is_available = True   # Mark the class as available after saving
+        self._available = True   # Mark the class as available after saving
         logger_mp.info(f"==> Episode saved successfully to {self.json_path}.")
 
     def close(self):
@@ -216,12 +233,12 @@ class EpisodeWriter():
         
         # 如果还有未保存的数据，先保存
         # If there is still unsaved data, save it first
-        if not self.is_available:  # If self.is_available is False, it means there is still data not saved.
+        if not self._available and self._save_error is None:
             print("==>  Saving unfinished episode...")
             self.save_episode()
             # 等待保存完成
             # Wait for save to complete
-            while not self.is_available:
+            while not self._available and self._save_error is None:
                 time.sleep(0.01)
         
         # 停止工作线程
@@ -244,4 +261,5 @@ class EpisodeWriter():
             if self.worker_thread.is_alive():
                 print("==>  Warning: Worker thread did not finish within timeout")
         
+        self._check_save_error()
         print("==> EpisodeWriter shutdown completed")
