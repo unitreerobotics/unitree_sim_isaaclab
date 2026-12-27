@@ -163,7 +163,7 @@ def parse_nested_sim_state(json_str: str):
 def get_file_path(dir):
     root_dir = Path(dir)
     json_paths = list(root_dir.glob("**/data.json"))
-    pathlist = [str(p) for p in json_paths]
+    pathlist = [str(p) for p in json_paths if p.is_file()]
     return pathlist
 
 def get_data_json_list(file_path):
@@ -180,8 +180,14 @@ def get_data_json_list(file_path):
 
     # 按照episode_后面的数字排序
     def extract_episode_number(path):
-        match = re.search(r'episode_(\d+)', str(path))
-        return int(match.group(1)) if match else float('inf')
+        # A dataset root may itself contain an episode number.
+        for parent in Path(path).parents:
+            if parent == file_path:
+                break
+            match = re.search(r'episode_(\d+)', parent.name)
+            if match:
+                return int(match.group(1)), str(path)
+        return float('inf'), str(path)
     
     data_json_list.sort(key=extract_episode_number)
     
