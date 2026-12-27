@@ -177,17 +177,18 @@ def batch_augment_cameras_by_name(
         return
 
     # 参数展开工具
-    def normalize(param, default=None):
+    def normalize(name, param):
         if isinstance(param, (list, tuple)):
-            if len(param) == len(matched_prims):
-                return param
-        return [param if param is not None else default] * len(matched_prims)
+            if len(param) != len(matched_prims):
+                raise ValueError(f"{name} expected {len(matched_prims)} camera values, got {len(param)}")
+            return param
+        return [param] * len(matched_prims)
 
-    focal_lengths = normalize(focal_length)
-    horiz_apertures = normalize(horizontal_aperture)
-    vert_apertures = normalize(vertical_aperture)
-    exposures = normalize(exposure)
-    focus_distances = normalize(focus_distance)
+    focal_lengths = normalize("focal_length", focal_length)
+    horiz_apertures = normalize("horizontal_aperture", horizontal_aperture)
+    vert_apertures = normalize("vertical_aperture", vertical_aperture)
+    exposures = normalize("exposure", exposure)
+    focus_distances = normalize("focus_distance", focus_distance)
 
     for i, prim in enumerate(matched_prims):
         try:
