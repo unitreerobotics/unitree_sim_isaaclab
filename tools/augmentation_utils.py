@@ -75,14 +75,17 @@ def update_light(
     light.CreateIntensityAttr().Set(intensity)
 
     # 有条件地设置其他属性
-    if enabled is not None and type_name in ["SphereLight", "DistantLight", "RectLight"]:
-        light.CreateEnableAttr().Set(enabled)
+    if enabled is not None:
+        visibility = UsdGeom.Tokens.inherited if enabled else UsdGeom.Tokens.invisible
+        light.CreateVisibilityAttr().Set(visibility)
 
-    if cast_shadows is not None and type_name in ["SphereLight", "DistantLight", "RectLight"]:
-        light.CreateShadowEnableAttr().Set(cast_shadows)
+    if cast_shadows is not None:
+        shadow = UsdLux.ShadowAPI.Apply(prim)
+        shadow.CreateShadowEnableAttr().Set(cast_shadows)
 
-    if temperature is not None and hasattr(light, "CreateTemperatureAttr"):
-        light.CreateTemperatureAttr().Set(temperature)
+    if temperature is not None:
+        light.CreateColorTemperatureAttr().Set(temperature)
+        light.CreateEnableColorTemperatureAttr().Set(True)
 
     if radius is not None and type_name == "SphereLight":
         light.CreateRadiusAttr().Set(radius)
